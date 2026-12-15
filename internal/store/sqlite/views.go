@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
 )
@@ -18,10 +19,12 @@ func (s *Store) RecordAgentHeartbeat(ctx context.Context, a plugin.AgentRecord) 
 		a.LastSeen = s.now()
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO agents (id, name, hostname, version, last_seen) VALUES (?, ?, ?, ?, ?)
+		_, err := tx.ExecContext(ctx, `INSERT INTO agents (id, name, hostname, version, netdata_detected, netdata_url, last_seen)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET name = excluded.name, hostname = excluded.hostname,
-				version = excluded.version, last_seen = MAX(last_seen, excluded.last_seen)`,
-			a.ID, a.Name, a.Hostname, a.Version, ns(a.LastSeen))
+				version = excluded.version, netdata_detected = excluded.netdata_detected,
+				netdata_url = excluded.netdata_url, last_seen = MAX(last_seen, excluded.last_seen)`,
+			a.ID, a.Name, a.Hostname, a.Version, a.NetdataDetected, a.NetdataURL, ns(a.LastSeen))
 		return err
 	})
 }
@@ -45,7 +48,7 @@ func (s *Store) TouchPlugin(ctx context.Context, p plugin.PluginRecord) error {
 
 // ListAgents returns every agent ordered by id.
 func (s *Store) ListAgents(ctx context.Context) ([]plugin.AgentRecord, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT id, name, hostname, version, last_seen FROM agents ORDER BY id`)
+	rows, err := s.r.QueryContext(ctx, `SELECT id, name, hostname, version, netdata_detected, netdata_url, last_seen FROM agents ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +57,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]plugin.AgentRecord, error) {
 	for rows.Next() {
 		var a plugin.AgentRecord
 		var t int64
-		if err := rows.Scan(&a.ID, &a.Name, &a.Hostname, &a.Version, &t); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Hostname, &a.Version, &a.NetdataDetected, &a.NetdataURL, &t); err != nil {
 			return nil, err
 		}
 		a.LastSeen = fromNS(t)
@@ -86,7 +89,7 @@ func (s *Store) ListPlugins(ctx context.Context) ([]plugin.PluginRecord, error) 
 // Overview summarises r from the 1h rollups and the topology tables.
 func (s *Store) Overview(ctx context.Context, r plugin.TimeRange) (plugin.OverviewSummary, error) {
 	o := plugin.OverviewSummary{Since: r.From.UTC(), Until: r.To.UTC()}
-	from, to := r.From.Unix(), r.To.Unix()
+	res, from, to := viewBuckets(r)
 	queries := []struct {
 		q    string
 		args []any
@@ -97,9 +100,9 @@ func (s *Store) Overview(ctx context.Context, r plugin.TimeRange) (plugin.Overvi
 		{`SELECT COUNT(*) FROM plugins`, nil, []any{&o.Plugins}},
 		{`SELECT COUNT(*) FROM anomalies`, nil, []any{&o.Anomalies}},
 		{`SELECT COUNT(DISTINCT host), COALESCE(SUM(requests), 0), COALESCE(SUM(status_5xx), 0)
-			FROM http_rollup_1h WHERE bucket >= ? AND bucket < ?`, []any{from, to},
+			FROM http_rollup_` + res + ` WHERE bucket >= ? AND bucket < ?`, []any{from, to},
 			[]any{&o.Domains, &o.HTTPRequests, &o.HTTPErrors}},
-		{`SELECT COALESCE(SUM(flows), 0), COALESCE(SUM(bytes), 0) FROM flows_rollup_1h WHERE bucket >= ? AND bucket < ?`,
+		{`SELECT COALESCE(SUM(flows), 0), COALESCE(SUM(bytes), 0) FROM flows_rollup_` + res + ` WHERE bucket >= ? AND bucket < ?`,
 			[]any{from, to}, []any{&o.FlowCount, &o.FlowBytes}},
 	}
 	for _, q := range queries {
@@ -110,12 +113,23 @@ func (s *Store) Overview(ctx context.Context, r plugin.TimeRange) (plugin.Overvi
 	return o, nil
 }
 
-// Domains aggregates the 1h HTTP rollups in r per host, busiest first.
+// viewBuckets picks the rollup for a view over r: 1m buckets for ranges up
+// to a day, 1h beyond. The start is truncated to the bucket size so the
+// bucket holding r.From is included rather than dropped.
+func viewBuckets(r plugin.TimeRange) (res string, from, to int64) {
+	if r.To.Sub(r.From) <= 24*time.Hour {
+		return "1m", r.From.UTC().Truncate(time.Minute).Unix(), r.To.Unix()
+	}
+	return "1h", r.From.UTC().Truncate(time.Hour).Unix(), r.To.Unix()
+}
+
+// Domains aggregates HTTP rollups in r per host, busiest first.
 func (s *Store) Domains(ctx context.Context, r plugin.TimeRange) ([]plugin.DomainSummary, error) {
+	res, from, to := viewBuckets(r)
 	rows, err := s.r.QueryContext(ctx, `SELECT host, SUM(requests), SUM(bytes), SUM(status_2xx), SUM(status_3xx),
 			SUM(status_4xx), SUM(status_5xx), MAX(last_seen)
-		FROM http_rollup_1h WHERE bucket >= ? AND bucket < ? GROUP BY host ORDER BY SUM(requests) DESC, host`,
-		r.From.Unix(), r.To.Unix())
+		FROM http_rollup_`+res+` WHERE bucket >= ? AND bucket < ? GROUP BY host ORDER BY SUM(requests) DESC, host`,
+		from, to)
 	if err != nil {
 		return nil, err
 	}

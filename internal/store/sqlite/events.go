@@ -44,7 +44,8 @@ func partitionDDL(name string) (string, error) {
 		return `CREATE TABLE IF NOT EXISTS ` + name + ` (
 			time INTEGER NOT NULL, observer TEXT NOT NULL, src_ip TEXT NOT NULL, dst_ip TEXT NOT NULL,
 			src_port INTEGER NOT NULL, dst_port INTEGER NOT NULL, protocol TEXT NOT NULL,
-			bytes INTEGER NOT NULL, packets INTEGER NOT NULL, duration_ms INTEGER NOT NULL);
+			bytes INTEGER NOT NULL, packets INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
+			direction TEXT NOT NULL DEFAULT '', conn_count INTEGER NOT NULL DEFAULT 0);
 			CREATE INDEX IF NOT EXISTS ` + name + `_time ON ` + name + ` (time)`, nil
 	}
 	return `CREATE TABLE IF NOT EXISTS ` + name + ` (
@@ -147,9 +148,10 @@ func (s *Store) WriteFlows(ctx context.Context, flows []plugin.FlowEvent) error 
 			src, dst := model.NormalizeIP(f.SrcIP), model.NormalizeIP(f.DstIP)
 			proto := strings.ToLower(f.Protocol)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+`
-				(time, observer, src_ip, dst_ip, src_port, dst_port, protocol, bytes, packets, duration_ms)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				ns(f.Time), f.Observer, src, dst, f.SrcPort, f.DstPort, proto, f.Bytes, f.Packets, f.DurationMS); err != nil {
+				(time, observer, src_ip, dst_ip, src_port, dst_port, protocol, bytes, packets, duration_ms, direction, conn_count)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				ns(f.Time), f.Observer, src, dst, f.SrcPort, f.DstPort, proto, f.Bytes, f.Packets, f.DurationMS,
+				f.Direction, f.ConnCount); err != nil {
 				return err
 			}
 			for _, r := range []struct {
@@ -308,8 +310,8 @@ func (s *Store) QueryFlows(ctx context.Context, q plugin.FlowQuery) ([]plugin.Fl
 		if !have[table] || len(out) >= limit {
 			continue
 		}
-		query := `SELECT time, observer, src_ip, dst_ip, src_port, dst_port, protocol, bytes, packets, duration_ms
-			FROM ` + table + ` WHERE time >= ? AND time < ?`
+		query := `SELECT time, observer, src_ip, dst_ip, src_port, dst_port, protocol, bytes, packets, duration_ms,
+			direction, conn_count FROM ` + table + ` WHERE time >= ? AND time < ?`
 		args := []any{ns(q.From), ns(q.To)}
 		if q.IP != "" {
 			ip := model.NormalizeIP(q.IP)
@@ -328,7 +330,8 @@ func (s *Store) QueryFlows(ctx context.Context, q plugin.FlowQuery) ([]plugin.Fl
 		for rows.Next() {
 			var f plugin.FlowEvent
 			var t int64
-			if err := rows.Scan(&t, &f.Observer, &f.SrcIP, &f.DstIP, &f.SrcPort, &f.DstPort, &f.Protocol, &f.Bytes, &f.Packets, &f.DurationMS); err != nil {
+			if err := rows.Scan(&t, &f.Observer, &f.SrcIP, &f.DstIP, &f.SrcPort, &f.DstPort, &f.Protocol, &f.Bytes, &f.Packets, &f.DurationMS,
+				&f.Direction, &f.ConnCount); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}

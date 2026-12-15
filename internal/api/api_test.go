@@ -89,7 +89,7 @@ func (f *fixture) do(method, path, token, body string, hdr ...string) *httptest.
 }
 
 var readRoutes = []string{"/api/v1/overview", "/api/v1/entities", "/api/v1/domains", "/api/v1/flows",
-	"/api/v1/hosts", "/api/v1/plugins", "/api/v1/anomalies", "/api/v1/config", "/api/v1/unknown"}
+	"/api/v1/hosts", "/api/v1/http", "/api/v1/plugins", "/api/v1/anomalies", "/api/v1/config", "/api/v1/unknown"}
 
 var ingestRoutes = map[string]string{
 	"/api/v1/ingest/entities": `{"entities":[{"id":"e1","kind":"host","name":"one"}]}`,
@@ -153,8 +153,8 @@ func TestT4AuthRejection(t *testing.T) {
 	if r := f.do("POST", "/api/v1/agents/heartbeat", "", `{}`); r.Code != 401 {
 		t.Errorf("heartbeat without token: %d", r.Code)
 	}
-	r := f.do("POST", "/api/v1/agents/heartbeat", f.agent, `{"hostname":"h1","version":"0.1.0"}`)
-	if r.Code != 200 || !strings.Contains(r.Body.String(), `"id":"host-1"`) {
+	r := f.do("POST", "/api/v1/agents/heartbeat", f.agent, `{"hostname":"h1","version":"0.1.0","netdata_detected":true,"netdata_url":"http://127.0.0.1:19999"}`)
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `"id":"host-1"`) || !strings.Contains(r.Body.String(), `"netdata_detected":true`) {
 		t.Errorf("heartbeat: %d %s", r.Code, r.Body.String())
 	}
 	// A revoked token stops working.
@@ -172,6 +172,13 @@ func TestT4AuthRejection(t *testing.T) {
 	var o plugin.OverviewSummary
 	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &o) != nil || o.FlowCount != 2 || o.HTTPRequests != 2 {
 		t.Errorf("overview: %d %s", r.Code, r.Body.String())
+	}
+	r = f.do("GET", "/api/v1/http?since=2h&host=EXAMPLE.test&limit=5", operatorToken, "")
+	if r.Code != 200 || strings.Count(r.Body.String(), `"host":"example.test"`) != 2 {
+		t.Errorf("http events: %d %s", r.Code, r.Body.String())
+	}
+	if r := f.do("GET", "/api/v1/http?host=other.test", operatorToken, ""); r.Code != 200 || !strings.Contains(r.Body.String(), `"events":[]`) {
+		t.Errorf("http events other host: %d %s", r.Code, r.Body.String())
 	}
 	if r := f.do("GET", "/api/v1/flows?since=bogus", operatorToken, ""); r.Code != 400 {
 		t.Errorf("bad since: %d", r.Code)

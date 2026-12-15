@@ -71,6 +71,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/entities", op(http.HandlerFunc(s.entities)))
 	mux.Handle("GET /api/v1/domains", op(http.HandlerFunc(s.domains)))
 	mux.Handle("GET /api/v1/flows", op(http.HandlerFunc(s.flows)))
+	mux.Handle("GET /api/v1/http", op(http.HandlerFunc(s.httpEvents)))
 	mux.Handle("GET /api/v1/hosts", op(http.HandlerFunc(s.hosts)))
 	mux.Handle("GET /api/v1/plugins", op(http.HandlerFunc(s.plugins)))
 	mux.Handle("GET /api/v1/anomalies", op(http.HandlerFunc(s.anomalies)))
@@ -248,6 +249,20 @@ func (s *Server) flows(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"flows": fs})
 }
 
+func (s *Server) httpEvents(w http.ResponseWriter, r *http.Request) {
+	tr, err := s.timeRange(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	es, err := s.store.QueryHTTP(r.Context(), plugin.HTTPQuery{TimeRange: tr, Host: r.URL.Query().Get("host"), Limit: limitParam(r)})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": es})
+}
+
 func (s *Server) hosts(w http.ResponseWriter, r *http.Request) {
 	hs, err := s.store.Hosts(r.Context())
 	if err != nil {
@@ -416,15 +431,18 @@ func (s *Server) ingestMetrics(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Hostname string `json:"hostname"`
-		Version  string `json:"version"`
+		Hostname        string `json:"hostname"`
+		Version         string `json:"version"`
+		NetdataDetected bool   `json:"netdata_detected"`
+		NetdataURL      string `json:"netdata_url"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	p, _ := PrincipalFrom(r.Context())
 	// The agent's identity comes from its token, not from the body.
-	rec := plugin.AgentRecord{ID: p.Name, Name: p.Name, Hostname: body.Hostname, Version: body.Version, LastSeen: s.now()}
+	rec := plugin.AgentRecord{ID: p.Name, Name: p.Name, Hostname: body.Hostname, Version: body.Version,
+		NetdataDetected: body.NetdataDetected, NetdataURL: body.NetdataURL, LastSeen: s.now()}
 	if err := s.store.RecordAgentHeartbeat(r.Context(), rec); err != nil {
 		s.fail(w, r, err)
 		return
