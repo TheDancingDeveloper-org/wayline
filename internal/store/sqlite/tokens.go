@@ -71,6 +71,61 @@ func (s *Store) CreateToken(ctx context.Context, kind plugin.TokenKind, name str
 	return plaintext, info, nil
 }
 
+// MinTokenLength is the shortest plaintext EnsureToken accepts.
+const MinTokenLength = 16
+
+// EnsureToken registers a caller-supplied token. It is idempotent: an active
+// token with the same hash and kind is returned unchanged. A hash that exists
+// revoked, or with another kind, is an error.
+func (s *Store) EnsureToken(ctx context.Context, kind plugin.TokenKind, name, plaintext string) (plugin.TokenInfo, error) {
+	prefix, err := prefixFor(kind)
+	if err != nil {
+		return plugin.TokenInfo{}, err
+	}
+	if name == "" {
+		return plugin.TokenInfo{}, errors.New("sqlite: token name is required")
+	}
+	if !strings.HasPrefix(plaintext, prefix) {
+		return plugin.TokenInfo{}, fmt.Errorf("sqlite: %s token must start with %s", kind, prefix)
+	}
+	if len(plaintext) < MinTokenLength {
+		return plugin.TokenInfo{}, fmt.Errorf("sqlite: token must be at least %d characters", MinTokenLength)
+	}
+	hash := hashToken(plaintext)
+	var info plugin.TokenInfo
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		var k string
+		var revoked sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT id, kind, name, revoked_at FROM tokens WHERE hash = ?`, hash).
+			Scan(&info.ID, &k, &info.Name, &revoked)
+		switch {
+		case err == nil:
+			if revoked.Valid {
+				return errors.New("sqlite: token exists but is revoked")
+			}
+			if plugin.TokenKind(k) != kind {
+				return errors.New("sqlite: token exists with a different kind")
+			}
+			info.Kind = kind
+			return nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return errors.New("sqlite: token lookup failed")
+		}
+		idb := make([]byte, 8)
+		if _, err := rand.Read(idb); err != nil {
+			return err
+		}
+		info = plugin.TokenInfo{ID: hex.EncodeToString(idb), Kind: kind, Name: name}
+		_, err = tx.ExecContext(ctx, `INSERT INTO tokens (id, kind, name, hash, created_at) VALUES (?, ?, ?, ?, ?)`,
+			info.ID, string(kind), name, hash, ns(s.now()))
+		return err
+	})
+	if err != nil {
+		return plugin.TokenInfo{}, err
+	}
+	return info, nil
+}
+
 // VerifyToken returns the token's info, or plugin.ErrUnauthorized when it is
 // unknown, revoked, or its prefix disagrees with its stored kind.
 func (s *Store) VerifyToken(ctx context.Context, plaintext string) (plugin.TokenInfo, error) {

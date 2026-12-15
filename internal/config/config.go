@@ -82,6 +82,16 @@ type Storage struct {
 type Auth struct {
 	OperatorToken Secret       `json:"operator_token"`
 	TrustedProxy  TrustedProxy `json:"trusted_proxy"`
+	// BootstrapTokens are agent and plugin tokens registered at startup, so
+	// GitOps can provision them without running the CLI.
+	BootstrapTokens []BootstrapToken `json:"bootstrap_tokens"`
+}
+
+// BootstrapToken is a caller-supplied ingest token to register at startup.
+type BootstrapToken struct {
+	Kind  string `json:"kind"` // "agent" or "plugin"
+	Name  string `json:"name"`
+	Token Secret `json:"token"`
 }
 
 // TrustedProxy lets an authenticating reverse proxy vouch for operators by
@@ -117,6 +127,13 @@ type rawConfig struct {
 			Header  string   `yaml:"header"`
 			Sources []string `yaml:"sources"`
 		} `yaml:"trusted_proxy"`
+		BootstrapTokens []struct {
+			Kind      string `yaml:"kind"`
+			Name      string `yaml:"name"`
+			Token     string `yaml:"token"`
+			TokenFile string `yaml:"token_file"`
+			TokenEnv  string `yaml:"token_env"`
+		} `yaml:"bootstrap_tokens"`
 	} `yaml:"auth"`
 	Connectors map[string]map[string]any `yaml:"connectors"`
 }
@@ -205,6 +222,24 @@ func (l Loader) Parse(b []byte) (*Config, error) {
 	}
 	if tp.Enabled && (tp.Header == "" || len(tp.Sources) == 0) {
 		return nil, errors.New("config: auth.trusted_proxy needs a header and at least one source")
+	}
+
+	for i, bt := range raw.Auth.BootstrapTokens {
+		field := fmt.Sprintf("auth.bootstrap_tokens[%d]", i)
+		if bt.Kind != "agent" && bt.Kind != "plugin" {
+			return nil, fmt.Errorf("config: %s.kind must be agent or plugin", field)
+		}
+		if bt.Name == "" {
+			return nil, fmt.Errorf("config: %s.name is required", field)
+		}
+		sec, err := l.resolve(field+".token", bt.Token, bt.TokenFile, bt.TokenEnv)
+		if err != nil {
+			return nil, err
+		}
+		if !sec.IsSet() {
+			return nil, fmt.Errorf("config: %s: a token, token_file or token_env is required", field)
+		}
+		c.Auth.BootstrapTokens = append(c.Auth.BootstrapTokens, BootstrapToken{Kind: bt.Kind, Name: bt.Name, Token: sec})
 	}
 
 	names := make([]string, 0, len(raw.Connectors))
@@ -349,6 +384,11 @@ func (c *Config) Redacted() *Config {
 	out := *c
 	out.Auth.OperatorToken = redactSecret(c.Auth.OperatorToken)
 	out.Auth.TrustedProxy.Sources = append([]netip.Prefix(nil), c.Auth.TrustedProxy.Sources...)
+	out.Auth.BootstrapTokens = nil
+	for _, bt := range c.Auth.BootstrapTokens {
+		bt.Token = redactSecret(bt.Token)
+		out.Auth.BootstrapTokens = append(out.Auth.BootstrapTokens, bt)
+	}
 	out.Connectors = make(map[string]Connector, len(c.Connectors))
 	for name, conn := range c.Connectors {
 		rc := Connector{Enabled: conn.Enabled, Settings: map[string]string{}, Secrets: map[string]Secret{}}
@@ -376,6 +416,11 @@ func (c *Config) SecretValues() []string {
 	var out []string
 	if c.Auth.OperatorToken.IsSet() {
 		out = append(out, c.Auth.OperatorToken.Reveal())
+	}
+	for _, bt := range c.Auth.BootstrapTokens {
+		if bt.Token.IsSet() {
+			out = append(out, bt.Token.Reveal())
+		}
 	}
 	for _, conn := range c.Connectors {
 		for _, s := range conn.Secrets {

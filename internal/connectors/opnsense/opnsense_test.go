@@ -2,9 +2,12 @@ package opnsense
 
 import (
 	"context"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -98,5 +101,92 @@ func TestNewValidates(t *testing.T) {
 	}
 	if _, err := New("o", config.Connector{}); err == nil {
 		t.Error("want error without url")
+	}
+}
+
+func tlsServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pathARP:
+			_, _ = io.WriteString(w, FixtureARP)
+		case pathDnsmasqLeases, pathUnbound:
+			_, _ = io.WriteString(w, `{"rows":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func tlsConn(url string, extra map[string]string) config.Connector {
+	set := map[string]string{"url": url}
+	for k, v := range extra {
+		set[k] = v
+	}
+	return config.Connector{Settings: set,
+		Secrets: map[string]config.Secret{"api_key": config.NewSecret("KEY"), "api_secret": config.NewSecret("SECRET-xyz")}}
+}
+
+func writeCA(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	b := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestTLSOptions(t *testing.T) {
+	srv := tlsServer(t)
+	fetch := func(extra map[string]string) error {
+		c, err := New("o", tlsConn(srv.URL, extra), WithSleeper(func(context.Context, time.Duration) error { return nil }))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		c.client.MaxRetries = 0
+		_, err = c.Fetch(context.Background())
+		return err
+	}
+	if err := fetch(nil); err == nil {
+		t.Error("self-signed server must fail by default")
+	}
+	if err := fetch(map[string]string{"insecure_skip_verify": "true"}); err != nil {
+		t.Errorf("insecure_skip_verify: %v", err)
+	}
+	if err := fetch(map[string]string{"ca_file": writeCA(t, srv)}); err != nil {
+		t.Errorf("ca_file: %v", err)
+	}
+	if err := fetch(map[string]string{"insecure_skip_verify": "false"}); err == nil {
+		t.Error("explicit false must still verify")
+	}
+}
+
+func TestTLSOptionErrors(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "bad.pem")
+	if err := os.WriteFile(bad, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, extra := range map[string]map[string]string{
+		"bad bool":     {"insecure_skip_verify": "maybe"},
+		"missing file": {"ca_file": filepath.Join(t.TempDir(), "nope.pem")},
+		"invalid pem":  {"ca_file": bad},
+	} {
+		if _, err := New("o", tlsConn("https://opnsense.example.test", extra)); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}
+
+func TestWithHTTPClientOverridesTLSSettings(t *testing.T) {
+	srv := tlsServer(t)
+	c, err := New("o", tlsConn(srv.URL, map[string]string{"insecure_skip_verify": "true"}), WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.client.HTTP != srv.Client() {
+		t.Error("WithHTTPClient must win")
 	}
 }

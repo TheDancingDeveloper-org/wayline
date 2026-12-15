@@ -163,3 +163,62 @@ func TestErrorsNeverQuoteSecrets(t *testing.T) {
 		assertClean(t, name, err.Error())
 	}
 }
+
+func TestBootstrapTokens(t *testing.T) {
+	const fromFile, fromEnv, inline = "wl_plug_file-SECRET-5555", "wl_agt_env-SECRET-6666", "wl_agt_inline-SECRET-7777"
+	l := Loader{
+		Env: func(k string) (string, bool) {
+			if k == "BT_ENV" {
+				return fromEnv, true
+			}
+			return "", false
+		},
+		ReadFile: func(p string) ([]byte, error) {
+			if p == "/run/bt" {
+				return []byte(fromFile + "\n"), nil
+			}
+			return nil, errors.New("missing")
+		},
+	}
+	c, err := l.Parse([]byte(`
+auth:
+  bootstrap_tokens:
+    - {kind: plugin, name: a, token_file: /run/bt}
+    - {kind: agent, name: b, token_env: BT_ENV}
+    - {kind: agent, name: c, token: ` + inline + `}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.Auth.BootstrapTokens
+	if len(got) != 3 || got[0].Token.Reveal() != fromFile || got[1].Token.Reveal() != fromEnv || got[2].Token.Reveal() != inline {
+		t.Fatalf("bootstrap tokens = %+v", got)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("cfg", "config", c.Redacted(), "raw", c)
+	j, _ := json.Marshal(c)
+	y, _ := yaml.Marshal(c)
+	for _, out := range []string{buf.String(), string(j), string(y), fmt.Sprintf("%v %+v", c, c)} {
+		for _, secret := range []string{fromFile, fromEnv, inline} {
+			if strings.Contains(out, secret) {
+				t.Errorf("secret leaked: %s", out)
+			}
+		}
+	}
+	if r := c.Redacted(); r.Auth.BootstrapTokens[0].Token.Reveal() != Redaction || c.Auth.BootstrapTokens[0].Token.Reveal() != fromFile {
+		t.Error("Redacted must mask a copy only")
+	}
+	if len(c.SecretValues()) != 3 {
+		t.Errorf("SecretValues = %d", len(c.SecretValues()))
+	}
+	for name, doc := range map[string]string{
+		"bad kind":    "auth:\n  bootstrap_tokens:\n    - {kind: root, name: a, token: x}\n",
+		"no name":     "auth:\n  bootstrap_tokens:\n    - {kind: agent, token: x}\n",
+		"no secret":   "auth:\n  bootstrap_tokens:\n    - {kind: agent, name: a}\n",
+		"two sources": "auth:\n  bootstrap_tokens:\n    - {kind: agent, name: a, token: x, token_env: BT_ENV}\n",
+	} {
+		if _, err := l.Parse([]byte(doc)); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}

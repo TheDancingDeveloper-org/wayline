@@ -212,6 +212,9 @@ type Store interface {
 	// Tokens. CreateToken returns the plaintext once; only its hash is kept.
 	CreateToken(ctx context.Context, kind TokenKind, name string) (plaintext string, info TokenInfo, err error)
 	VerifyToken(ctx context.Context, plaintext string) (TokenInfo, error)
+	// EnsureToken registers a caller-supplied token idempotently, for GitOps
+	// provisioning. It fails if the token exists revoked or with another kind.
+	EnsureToken(ctx context.Context, kind TokenKind, name, plaintext string) (TokenInfo, error)
 	RevokeToken(ctx context.Context, id string) error
 
 	// Agents and plugins.

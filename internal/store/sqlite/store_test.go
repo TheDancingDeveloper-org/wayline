@@ -397,6 +397,58 @@ func TestTokens(t *testing.T) {
 	}
 }
 
+func TestEnsureToken(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	const tok = plugin.PluginTokenPrefix + "bootstrap-secret-0123456789"
+	info, err := s.EnsureToken(ctx, plugin.TokenPlugin, "gitops", tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.EnsureToken(ctx, plugin.TokenPlugin, "gitops", tok)
+	if err != nil || again != info {
+		t.Fatalf("second ensure = %+v, %v; want %+v", again, err, info)
+	}
+	if got, err := s.VerifyToken(ctx, tok); err != nil || got != info {
+		t.Fatalf("verify = %+v, %v", got, err)
+	}
+	var n int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM tokens`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("rows = %d, %v", n, err)
+	}
+	for name, c := range map[string]struct {
+		kind plugin.TokenKind
+		name string
+		tok  string
+	}{
+		"bad kind":     {"root", "x", tok},
+		"empty name":   {plugin.TokenPlugin, "", tok},
+		"wrong prefix": {plugin.TokenAgent, "x", tok},
+		"too short":    {plugin.TokenAgent, "x", plugin.AgentTokenPrefix + "abc"},
+	} {
+		if _, err := s.EnsureToken(ctx, c.kind, c.name, c.tok); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+	if err := s.RevokeToken(ctx, info.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnsureToken(ctx, plugin.TokenPlugin, "gitops", tok); err == nil {
+		t.Error("revoked token must not be re-ensured")
+	}
+	// A hash stored under another kind is refused.
+	const odd = plugin.AgentTokenPrefix + "kind-mismatch-0123456789"
+	if _, err := s.EnsureToken(ctx, plugin.TokenAgent, "a", odd); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE tokens SET kind = 'plugin' WHERE hash = ?`, hashToken(odd)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnsureToken(ctx, plugin.TokenAgent, "a", odd); err == nil {
+		t.Error("different stored kind must be refused")
+	}
+}
+
 // Views over windows that do not start on an hour must include the event:
 // with 1h buckets and an untruncated start, both came back empty.
 func TestViewsNonHourAlignedWindow(t *testing.T) {

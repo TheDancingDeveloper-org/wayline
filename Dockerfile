@@ -66,3 +66,22 @@ COPY --from=agent-build --chown=65532:65532 /out/spool /var/lib/wayline-agent/sp
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/wayline-agent"]
 CMD ["-config", "/etc/wayline/agent.yaml"]
+
+# ---- plugins: contrib plugins (loki-goflow2, cadastre, egressy) ------------
+FROM go-base AS plugins-build
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-loki-goflow2 ./contrib/plugins/loki-goflow2 && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-cadastre ./contrib/plugins/cadastre && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-egressy ./contrib/plugins/egressy
+
+FROM gcr.io/distroless/static-debian12:nonroot AS plugins
+COPY --from=plugins-build /out/wayline-plugin-loki-goflow2 /usr/local/bin/wayline-plugin-loki-goflow2
+COPY --from=plugins-build /out/wayline-plugin-cadastre /usr/local/bin/wayline-plugin-cadastre
+COPY --from=plugins-build /out/wayline-plugin-egressy /usr/local/bin/wayline-plugin-egressy
+USER 65532:65532
+# No default entrypoint: pick a plugin binary as the command.
