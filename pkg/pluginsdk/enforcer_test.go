@@ -305,3 +305,29 @@ func TestClientListFlowsAndEntities(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestClientListHTTPEvents(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.Method + " " + r.URL.RequestURI()
+		if r.Header.Get("Authorization") != "Bearer wl_plug_abc" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"events":[{"time":"2026-03-10T11:00:00Z","observer":"edge","host":"example.test","method":"GET","path":"/a?b=1","status":404,"client_ip":"198.51.100.9"}]}`)
+	}))
+	defer srv.Close()
+	c, _ := pluginsdk.NewClient(srv.URL, pluginsdk.NewToken("wl_plug_abc"))
+	es, err := c.ListHTTPEvents(context.Background(), "5m", 50)
+	if err != nil || len(es) != 1 || es[0].Status != 404 || es[0].ClientIP != "198.51.100.9" {
+		t.Fatalf("events = %+v, %v", es, err)
+	}
+	if path != "GET /api/v1/http?limit=50&since=5m" {
+		t.Fatalf("path = %q", path)
+	}
+	bad, _ := pluginsdk.NewClient(srv.URL, pluginsdk.NewToken("wl_plug_other"))
+	var apiErr *pluginsdk.APIError
+	if _, err := bad.ListHTTPEvents(context.Background(), "", 0); !errors.As(err, &apiErr) || apiErr.Status != 401 {
+		t.Fatalf("err = %v", err)
+	}
+}

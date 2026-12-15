@@ -219,3 +219,27 @@ func (c *Client) ListEntities(ctx context.Context) ([]plugin.Entity, []plugin.Ad
 	}
 	return out.Entities, out.Bindings, nil
 }
+
+// ListHTTPEvents reads HTTP events (GET /api/v1/http). since is a Go duration
+// such as "5m" (empty keeps the server default) and limit caps the rows
+// (0 keeps the server default). A plugin token may read HTTP events.
+func (c *Client) ListHTTPEvents(ctx context.Context, since string, limit int) ([]plugin.HttpEvent, error) {
+	q := url.Values{}
+	if since != "" {
+		q.Set("since", since)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	path := "/api/" + APIVersion + "/http"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var out struct {
+		Events []plugin.HttpEvent `json:"events"`
+	}
+	if err := c.get(ctx, path, &out); err != nil {
+		return nil, err
+	}
+	return out.Events, nil
+}

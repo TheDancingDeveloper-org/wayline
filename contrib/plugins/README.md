@@ -267,3 +267,11 @@ Cloudflare. All settings are in [`cloudflare-waf/README.md`](cloudflare-waf/READ
 Loads the `falcosecurity/rules` YAML, lists its rules on the Security page and
 evaluates the network-observable ones against Wayline's flows. See
 [falco-rules/README.md](falco-rules/README.md).
+
+## sigma-rules: Sigma rule database without a SIEM
+
+Loads Sigma rules (the SigmaHQ web server, proxy and firewall rules by default,
+or your own directory), lists them on the Security page and evaluates the ones
+that can be seen in Wayline's HTTP and flow events. Rules it cannot evaluate
+are listed as unsupported, never as active. See
+[sigma-rules/README.md](sigma-rules/README.md).
