@@ -258,7 +258,7 @@ var estateKinds = map[string]bool{"host": true, "gateway": true, "router": true,
 	"pod": true, "service": true, "proxy": true, "tunnel": true, "load_balancer": true}
 
 // externalSources report addresses that are not ours.
-var externalSources = map[string]bool{"crowdsec": true, "threat": true}
+var externalSources = map[string]bool{"threat": true, "intel": true}
 
 // estate is the set of public addresses on our side of the edge, such as a
 // router's NATed WAN address or a VPS's public address.

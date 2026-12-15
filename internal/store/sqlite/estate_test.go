@@ -24,14 +24,14 @@ func seedEstate(t *testing.T, s *Store) {
 	if err := s.UpsertEntities(ctx, []plugin.Entity{
 		{ID: "opnsense:gw", Kind: "gateway", Name: "router", Source: "opnsense"},
 		{ID: "vps:edge", Kind: "host", Name: "edgerouter", Source: "agent"},
-		{ID: "ip:" + threat, Kind: "address", Name: threat, Source: "crowdsec"},
+		{ID: "ip:" + threat, Kind: "address", Name: threat, Source: "intel"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.UpsertBindings(ctx, []plugin.AddressBinding{
 		{EntityID: "opnsense:gw", IP: wanIP, Source: "opnsense", FirstSeen: base.Add(-time.Hour), LastSeen: base},
 		{EntityID: "vps:edge", IP: vpsIP, Source: "agent", FirstSeen: base.Add(-time.Hour), LastSeen: base},
-		{EntityID: "ip:" + threat, IP: threat, Source: "crowdsec", FirstSeen: base.Add(-time.Hour), LastSeen: base},
+		{EntityID: "ip:" + threat, IP: threat, Source: "intel", FirstSeen: base.Add(-time.Hour), LastSeen: base},
 	}); err != nil {
 		t.Fatal(err)
 	}
