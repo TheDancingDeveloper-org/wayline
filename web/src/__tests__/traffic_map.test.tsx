@@ -1,213 +1,289 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App, NAV } from "../App";
-import { dedupFlows, domains, entities, flows, traces } from "../mock/fixtures";
-import { TrafficMap, buildGraph, routeOf, tierOf, tracesBetween } from "../pages/TrafficMap";
-import type { DedupFlow } from "../types";
+import * as apiModule from "../api";
+import { App } from "../App";
+import { connectedRoute, edgeRoute, layoutMap, load, tierIndex } from "../components/map/layout";
+import { edgeLabel, strokeWidth } from "../components/map/TrafficEdge";
+import { mapResponse, traces } from "../mock/fixtures";
+import {
+  TrafficMap,
+  scopeCounts,
+  tracePath,
+  tracesAcrossEdge,
+  tracesThroughNode,
+  viewOf,
+  type ViewOptions,
+} from "../pages/TrafficMap";
+import type { MapResponse } from "../types";
 
 function at(ui: React.ReactElement, path = "/map") {
   return render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>);
 }
 
-const graph = () => buildGraph(entities, domains, traces, dedupFlows(flows).flows as DedupFlow[]);
+const opts = (o: Partial<ViewOptions> = {}): ViewOptions => ({
+  scope: "all",
+  search: "",
+  hiddenLayers: new Set(),
+  hiddenTiers: new Set(),
+  ...o,
+});
 const nodeIds = () => screen.getAllByTestId("map-node").map((n) => n.getAttribute("data-node-id"));
+const nodeEl = (id: string) => screen.getAllByTestId("map-node").find((n) => n.getAttribute("data-node-id") === id)!;
+const ready = () => screen.findByTestId("map-canvas");
 
 beforeEach(() => {
   vi.stubEnv("MODE", "mock");
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
-describe("graph model", () => {
-  it("places every entity in a left-to-right tier", () => {
-    const tiers = Object.fromEntries(entities.entities.map((e) => [e.id, tierOf(e)]));
-    expect(tiers).toMatchObject({
-      "dom-app": 0,
-      "tun-1": 1,
-      "proxy-edge": 1,
-      "host-edge": 2,
-      "ts-laptop": 2,
-      "host-app": 3,
-      "lan-printer": 3,
-      "svc-billing": 3,
-    });
-  });
-
-  it("takes domain load from the domain summary and other hops from stitched traces", () => {
-    const g = graph();
-    const app = g.nodes.find((n) => n.id === "dom-app")!;
-    expect(app.metrics).toMatchObject({ requests: 48210, errors5xx: 30, exact: true });
-    const proxy = g.nodes.find((n) => n.id === "proxy-edge")!;
-    // three traces cross the proxy, one of which answered 502 there
-    expect(proxy.metrics).toMatchObject({ requests: 3, errors5xx: 1, exact: false });
-  });
-
-  it("matches an edge's traces even when a tunnel hop is skipped", () => {
-    expect(tracesBetween(traces, "dom-app", "proxy-edge").map((t) => t.id)).toEqual(["trace-8f3a", "trace-1c9d"]);
-    expect(tracesBetween(traces, "proxy-edge", "dom-app")).toEqual([]);
-  });
-
-  it("adds observed flow edges across tiers and counts external flows", () => {
-    const g = graph();
-    const flow = g.edges.find((e) => e.id === "flow:ts-laptop>host-app")!;
-    expect(flow).toMatchObject({ declared: false, kind: "flow", flows: 1 });
-    expect(flow.metrics.bytes).toBe(350_000);
-    // the same-tier app-01 -> nas-01 flow is not drawn; the others leave the estate
-    expect(g.edges.some((e) => e.from === "host-app" && e.to === "host-nas")).toBe(false);
-    expect(g.externalFlows).toBe(3);
-    // a flow along a declared edge adds its bytes to that edge instead of duplicating it
-    const withFlow = buildGraph(entities, domains, traces, [
-      { bucket: "", src_ip: "203.0.113.10", dst_ip: "192.0.2.21", protocol: "tcp", bytes: 10, packets: 1, observers: [], per_observer: [] },
+describe("layout", () => {
+  it("places nodes in five left-to-right tier columns with lane headers", () => {
+    const { positions, lanes } = layoutMap(mapResponse.nodes, mapResponse.edges);
+    expect(lanes.map((l) => l.label)).toEqual([
+      "Internet / WAN",
+      "Cloudflare Domains",
+      "Edge Proxies & Tunnels",
+      "Hosts & Tailscale",
+      "LAN Devices & Containers",
     ]);
-    expect(withFlow.edges.filter((e) => e.from === "host-edge" && e.to === "host-app")).toHaveLength(1);
+    for (const n of mapResponse.nodes) {
+      const lane = lanes.find((l) => l.tier === n.tier)!;
+      expect(positions.get(n.id)!.x).toBe(lane.x);
+    }
+    const xs = lanes.map((l) => l.x);
+    expect([...xs].sort((a, b) => a - b)).toEqual(xs);
   });
 
-  it("follows a name's whole route upstream and downstream", () => {
-    const g = graph();
-    expect([...routeOf(g, "blog")!].sort()).toEqual(["dom-blog", "host-app", "host-nas", "proxy-edge"]);
-    expect([...routeOf(g, "edge-caddy")!].sort()).toEqual(["dom-app", "dom-blog", "host-app", "host-nas", "proxy-edge", "tun-1"]);
-    expect(routeOf(g, "  ")).toBeNull();
-    expect(routeOf(g, "nothing-like-this")!.size).toBe(0);
+  it("is deterministic and puts the busiest connected path on top", () => {
+    const a = layoutMap(mapResponse.nodes, mapResponse.edges);
+    const b = layoutMap([...mapResponse.nodes].reverse(), [...mapResponse.edges].reverse());
+    expect([...a.positions.entries()].sort()).toEqual([...b.positions.entries()].sort());
+    const domains = mapResponse.nodes.filter((n) => n.tier === "domain").sort((x, y) => a.positions.get(x.id)!.y - a.positions.get(y.id)!.y);
+    expect(domains[0]!.id).toBe("dom-app");
+    // The idle, unconnected domain sinks to the bottom.
+    expect(domains[domains.length - 1]!.id).toBe("dom-old");
+    expect(load(domains[0]!)).toBeGreaterThan(load(domains[1]!));
+  });
+
+  it("orders a column by its neighbours to avoid crossings", () => {
+    const n = (id: string, tier: "domain" | "edge", requests = 0) => ({
+      ...mapResponse.nodes[0]!,
+      id,
+      name: id,
+      tier,
+      metrics: { requests, errors_5xx: 0, bytes: 0, flows: 0, packets: 0 },
+    });
+    const nodes = [n("d1", "domain", 10), n("d2", "domain", 5), n("p-low", "edge", 100), n("p-high", "edge", 1)];
+    const e = (from: string, to: string) => ({ ...mapResponse.edges[0]!, id: `${from}>${to}`, from, to });
+    const { positions } = layoutMap(nodes, [e("d1", "p-high"), e("d2", "p-low")]);
+    // p-low carries more load but sits beside d2, so it goes below p-high.
+    expect(positions.get("p-high")!.y).toBeLessThan(positions.get("p-low")!.y);
+    expect(tierIndex("workload")).toBe(4);
+  });
+
+  it("follows routes upstream and downstream", () => {
+    const r = connectedRoute(["proxy-edge"], mapResponse.edges);
+    expect(r).toContain("dom-app");
+    expect(r).toContain("internet:wan");
+    expect(r).toContain("host-nas");
+    expect(r).not.toContain("ts-phone");
+    const er = edgeRoute({ from: "dom-blog", to: "proxy-edge" }, mapResponse.edges);
+    expect(er).toContain("internet:wan");
+    expect(er).toContain("host-app");
+    expect(er).not.toContain("dom-app");
+  });
+
+  it("labels and scales edges by kind and load", () => {
+    const http = mapResponse.edges.find((e) => e.id === "http_trace:dom-app->proxy-edge")!;
+    expect(edgeLabel(http)).toBe("2 req · 1 5xx");
+    const flow = mapResponse.edges.find((e) => e.id === "flow:internet:wan->lan-tv")!;
+    expect(edgeLabel(flow)).toMatch(/MB/);
+    expect(edgeLabel(mapResponse.edges[0]!)).toBe("cloudflare tunnel");
+    expect(strokeWidth(mapResponse.edges[0]!)).toBe(1.25);
+    expect(strokeWidth(flow)).toBeGreaterThan(strokeWidth(http));
+    expect(strokeWidth(flow)).toBeLessThanOrEqual(6);
+  });
+});
+
+describe("view model", () => {
+  it("scopes to active nodes, connected nodes or the whole estate", () => {
+    const counts = scopeCounts(mapResponse, { hiddenLayers: new Set(), hiddenTiers: new Set() });
+    expect(counts.all).toBe(mapResponse.nodes.length);
+    expect(counts.active).toBe(mapResponse.nodes.filter((n) => n.active).length);
+    const active = viewOf(mapResponse, opts({ scope: "active" })).nodes.map((n) => n.id);
+    expect(active).toContain("container:vpn-leaky");
+    expect(active).not.toContain("svc-billing");
+    const connected = viewOf(mapResponse, opts({ scope: "connected" })).nodes.map((n) => n.id);
+    expect(connected).not.toContain("container:vpn-dl");
+    expect(connected).toContain("lan-tv");
+  });
+
+  it("isolates the full route of a search match", () => {
+    const v = viewOf(mapResponse, opts({ search: "blog" }));
+    expect(v.nodes.map((n) => n.id).sort()).toEqual(["dom-blog", "host-app", "host-nas", "internet:wan", "proxy-edge"].sort());
+    expect(v.edges.every((e) => v.nodes.some((n) => n.id === e.from) && v.nodes.some((n) => n.id === e.to))).toBe(true);
+    expect(viewOf(mapResponse, opts({ search: "192.0.2.88" })).nodes.map((n) => n.id)).toContain("lan-tv");
+    expect(viewOf(mapResponse, opts({ search: "zzz" })).noMatch).toBe(true);
+  });
+
+  it("drops edge layers and tiers", () => {
+    const noFlows = viewOf(mapResponse, opts({ hiddenLayers: new Set(["flow"]) }));
+    expect(noFlows.edges.some((e) => e.kind === "flow")).toBe(false);
+    const noInternet = viewOf(mapResponse, opts({ hiddenLayers: new Set(["internet"]) }));
+    expect(noInternet.nodes.some((n) => n.id === "internet:wan")).toBe(false);
+    const noDomains = viewOf(mapResponse, opts({ hiddenTiers: new Set(["domain"]) }));
+    expect(noDomains.nodes.some((n) => n.tier === "domain")).toBe(false);
+  });
+
+  it("matches traces to the nodes and edges they cross", () => {
+    expect(tracePath(traces[0]!, mapResponse.nodes)).toEqual(["dom-app", "proxy-edge", "host-app"]);
+    expect(tracesThroughNode(traces, mapResponse.nodes, "host-nas").map((t) => t.id)).toEqual(["trace-77be"]);
+    expect(tracesAcrossEdge(traces, mapResponse.nodes, { from: "dom-app", to: "proxy-edge" }).map((t) => t.id)).toEqual(["trace-8f3a", "trace-1c9d"]);
+    expect(tracesAcrossEdge(traces, mapResponse.nodes, { from: "proxy-edge", to: "dom-app" })).toEqual([]);
+    expect(tracesAcrossEdge(traces, mapResponse.nodes, { from: "internet:wan", to: "dom-blog" }).map((t) => t.id)).toEqual(["trace-77be"]);
   });
 });
 
 describe("Traffic Map page", () => {
-  it("renders the layered map with tier headings, nodes and edges", async () => {
-    at(<TrafficMap />);
-    expect(await screen.findAllByTestId("map-node")).toHaveLength(entities.entities.length);
-    const svg = screen.getByRole("group", { name: "Traffic map" });
-    for (const label of ["Domains (Cloudflare)", "Tunnels / Edge proxies", "Hosts / Tailscale", "LAN devices / Upstreams"]) {
-      expect(within(svg).getByText(label)).toBeInTheDocument();
-    }
-    expect(screen.getAllByTestId("map-edge").length).toBe(graph().edges.length);
-    expect(screen.getByText(/flows to or from addresses outside the estate/)).toBeInTheDocument();
+  it("is reachable from the app and renders the React Flow canvas with lanes", async () => {
+    at(<App />);
+    await ready();
+    expect(screen.getAllByTestId("map-lane").map((l) => l.textContent)).toEqual([
+      expect.stringContaining("Internet / WAN"),
+      expect.stringContaining("Cloudflare Domains"),
+      expect.stringContaining("Edge Proxies & Tunnels"),
+      expect.stringContaining("Hosts & Tailscale"),
+      expect.stringContaining("LAN Devices & Containers"),
+    ]);
+    expect(screen.getByRole("radio", { name: /active/i })).toHaveAttribute("aria-checked", "true");
+    expect(nodeIds()).not.toContain("svc-billing");
+    expect(document.querySelectorAll(".react-flow__edge").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Legend")).toBeInTheDocument();
   });
 
-  it("opens a node drawer with metrics, connected hops and traces", async () => {
+  it("switches scope with counts", async () => {
     at(<TrafficMap />);
-    await userEvent.click(await screen.findByRole("button", { name: "proxy edge-caddy" }));
-    expect(await screen.findByText("Hop in the request path")).toBeInTheDocument();
-    const metrics = screen.getByLabelText("Metrics");
-    expect(within(metrics).getByText("Traced requests")).toBeInTheDocument();
-    expect(within(metrics).getByText("33%")).toBeInTheDocument(); // 1 of 3
-    const hops = screen.getByLabelText("Connected hops");
-    expect(within(hops).getByRole("button", { name: /edge-tunnel/ })).toBeInTheDocument();
-    expect(within(hops).getByRole("button", { name: /app-01/ })).toBeInTheDocument();
-    expect(screen.getAllByTestId("map-trace")).toHaveLength(3);
-
-    // a connected hop is one click away
-    await userEvent.click(within(hops).getByRole("button", { name: /app-01/ }));
-    expect(await screen.findAllByText("app-01")).not.toHaveLength(0);
-    expect(screen.getAllByTestId("map-trace")).toHaveLength(1);
+    await ready();
+    const all = screen.getByRole("radio", { name: new RegExp(`all ${mapResponse.nodes.length}`, "i") });
+    await userEvent.click(all);
+    expect(nodeIds()).toContain("svc-billing");
+    await userEvent.click(screen.getByRole("radio", { name: /connected/i }));
+    expect(nodeIds()).not.toContain("container:vpn-dl");
+    expect(nodeIds()).toContain("lan-tv");
   });
 
-  it("shows exact request counts for a domain node", async () => {
+  it("isolates a searched route", async () => {
     at(<TrafficMap />);
-    await userEvent.click(await screen.findByRole("button", { name: "domain app.example.test" }));
-    const metrics = await screen.findByLabelText("Metrics");
-    expect(within(metrics).getByText("Requests")).toBeInTheDocument();
-    expect(within(metrics).getByText("48,210")).toBeInTheDocument();
-    expect(within(metrics).getByText("0.1%")).toBeInTheDocument(); // 30 / 48210
-    expect(within(metrics).getByText("Requests / s")).toBeInTheDocument();
+    await ready();
+    await userEvent.type(screen.getByRole("textbox", { name: "Search map" }), "blog");
+    await waitFor(() => expect(nodeIds().sort()).toEqual(["dom-blog", "host-app", "host-nas", "internet:wan", "proxy-edge"].sort()));
+    await userEvent.clear(screen.getByRole("textbox", { name: "Search map" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Search map" }), "nothing-here");
+    expect(await screen.findByText(/Nothing matches/)).toBeInTheDocument();
   });
 
-  it("opens an edge drawer with the traces that crossed it", async () => {
+  it("filters tiers and edge layers with pills", async () => {
     at(<TrafficMap />);
-    await userEvent.click(await screen.findByRole("button", { name: "Edge edge-caddy to app-01" }));
-    expect(await screen.findByText("Route between two hops")).toBeInTheDocument();
-    const metrics = screen.getByLabelText("Metrics");
-    expect(within(metrics).getByText("Traced requests")).toBeInTheDocument();
-    expect(screen.getAllByTestId("map-trace")).toHaveLength(1);
-    expect(screen.getAllByText(/app\.example\.test/).length).toBeGreaterThan(0);
-    // the observed-only flow edge is labelled as such
-    await userEvent.click(screen.getByRole("button", { name: "Edge laptop to app-01" }));
-    expect(await screen.findByText("observed flow")).toBeInTheDocument();
-    expect(screen.getByText("Flows")).toBeInTheDocument();
-    expect(screen.getByText("No stitched traces cross this in the selected range.")).toBeInTheDocument();
-  });
-
-  it("is operable from the keyboard", async () => {
-    at(<TrafficMap />);
-    const node = await screen.findByRole("button", { name: "domain blog.example.test" });
-    node.focus();
-    await userEvent.keyboard("{Enter}");
-    expect(await screen.findByText("Hop in the request path")).toBeInTheDocument();
-  });
-
-  it("filters by name down to that route", async () => {
-    at(<TrafficMap />);
-    await screen.findAllByTestId("map-node");
-    await userEvent.type(screen.getByLabelText("Filter map"), "blog");
-    await waitFor(() => expect(nodeIds().sort()).toEqual(["dom-blog", "host-app", "host-nas", "proxy-edge"]));
-    await userEvent.clear(screen.getByLabelText("Filter map"));
-    await userEvent.type(screen.getByLabelText("Filter map"), "zzz");
-    expect(await screen.findByText("Nothing to draw")).toBeInTheDocument();
-  });
-
-  it("hides and shows tiers with the tier pills", async () => {
-    at(<TrafficMap />);
-    await screen.findAllByTestId("map-node");
-    const pill = screen.getByRole("button", { name: "Domains (Cloudflare)" });
-    expect(pill).toHaveAttribute("aria-pressed", "true");
+    await ready();
+    const tiers = within(screen.getByRole("group", { name: "Tiers" }));
+    const pill = tiers.getByRole("button", { name: "Cloudflare Domains" });
     await userEvent.click(pill);
     expect(pill).toHaveAttribute("aria-pressed", "false");
-    expect(nodeIds()).not.toContain("dom-app");
-    expect(screen.getAllByTestId("map-edge").length).toBeLessThan(graph().edges.length);
-    await userEvent.click(pill);
-    expect(nodeIds()).toContain("dom-app");
+    expect(screen.getAllByTestId("map-node").some((n) => n.dataset.tier === "domain")).toBe(false);
+    const layers = within(screen.getByRole("group", { name: "Edge layers" }));
+    await userEvent.click(layers.getByRole("button", { name: "Internet" }));
+    expect(nodeIds()).not.toContain("internet:wan");
+    const before = document.querySelectorAll(".react-flow__edge").length;
+    await userEvent.click(layers.getByRole("button", { name: "Flows" }));
+    expect(document.querySelectorAll(".react-flow__edge").length).toBeLessThan(before);
   });
 
-  it("filters by zone but keeps entities that have none", async () => {
+  it("dims nodes off the hovered route", async () => {
     at(<TrafficMap />);
-    await screen.findAllByTestId("map-node");
-    const zones = within(screen.getByRole("group", { name: "Zones" }));
-    await userEvent.click(zones.getByRole("button", { name: "overlay" }));
-    const ids = nodeIds();
-    expect(ids).toContain("ts-laptop");
-    expect(ids).toContain("dom-app"); // no zone: always shown
-    expect(ids).not.toContain("host-app"); // lan
-    expect(ids).not.toContain("host-edge"); // edge
+    await ready();
+    await userEvent.hover(nodeEl("dom-blog"));
+    await waitFor(() => expect(nodeEl("lan-tv").dataset.dimmed).toBe("true"));
+    expect(nodeEl("proxy-edge").dataset.dimmed).toBe("false");
+    expect(nodeEl("lan-tv").className).toContain("opacity-25");
   });
 
-  it("zooms and resets", async () => {
+  it("inspects a host node: metrics, IPs, safe Netdata link, hops and traces", async () => {
     at(<TrafficMap />);
-    const svg = await screen.findByTestId("map-svg");
-    expect(svg).toHaveAttribute("data-zoom", "1");
-    await userEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-    expect(svg).toHaveAttribute("data-zoom", "1.25");
-    expect(screen.getByText("125%")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
-    await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
-    expect(svg).toHaveAttribute("data-zoom", "0.75");
-    await userEvent.click(screen.getByRole("button", { name: "Reset view" }));
-    expect(svg).toHaveAttribute("data-zoom", "1");
-    for (let i = 0; i < 4; i++) await userEvent.click(screen.getByRole("button", { name: "Zoom out" }));
-    expect(screen.getByRole("button", { name: "Zoom out" })).toBeDisabled(); // floor at 50%
+    await ready();
+    fireEvent.click(nodeEl("host-app"));
+    const dialog = await screen.findByRole("dialog");
+    const d = within(dialog);
+    expect(d.getByRole("heading", { name: "app-01" })).toBeInTheDocument();
+    expect(d.getByLabelText("Metrics")).toHaveTextContent("Requests");
+    expect(within(d.getByLabelText("Bound IPs")).getByText("192.0.2.21")).toBeInTheDocument();
+    expect(d.getByRole("link", { name: /Open Netdata/ })).toHaveAttribute("href", "http://192.0.2.21:19999/");
+    expect(within(d.getByRole("region", { name: "Upstream" })).getByRole("button", { name: /edge-caddy/ })).toBeInTheDocument();
+    expect(within(d.getByRole("region", { name: "Downstream" })).getByRole("button", { name: /nas-01/ })).toBeInTheDocument();
+    await waitFor(() => expect(d.getAllByTestId("map-trace").length).toBeGreaterThan(0));
+    expect(d.getAllByTestId("cf-ray-badge").length).toBeGreaterThan(0);
+    // Jump to a connected hop.
+    await userEvent.click(within(d.getByRole("region", { name: "Downstream" })).getByRole("button", { name: /nas-01/ }));
+    expect(await within(await screen.findByRole("dialog")).findByRole("heading", { name: "nas-01" })).toBeInTheDocument();
+  });
+
+  it("refuses an unsafe Netdata URL", async () => {
+    const bad: MapResponse = structuredClone(mapResponse);
+    bad.nodes.find((n) => n.id === "host-app")!.host_metrics!.netdata_url = "javascript:alert(1)";
+    vi.spyOn(apiModule.api, "map").mockResolvedValue(bad);
+    at(<TrafficMap />);
+    await ready();
+    fireEvent.click(nodeEl("host-app"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("link", { name: /Open Netdata/ })).toBeNull();
+    expect(within(dialog).getByText(/Netdata detected/)).toBeInTheDocument();
+  });
+
+  it("shows the Egressy VPN badge on nodes and in the drawer", async () => {
+    at(<TrafficMap />);
+    await ready();
+    const leaky = nodeEl("container:vpn-leaky");
+    expect(leaky.dataset.status).toBe("error");
+    expect(within(leaky).getByTestId("vpn-badge")).toHaveTextContent("non-compliant");
+    expect(within(nodeEl("container:vpn-dl")).getByTestId("vpn-badge")).toHaveTextContent("compliant");
+    fireEvent.click(leaky);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("region", { name: "VPN" })).toHaveTextContent(/non_compliant.*tunnel down/);
+  });
+
+  it("inspects an edge with its traces", async () => {
+    at(<TrafficMap />);
+    await ready();
+    const edge = document.querySelector('.react-flow__edge[data-id="http_trace:dom-app->proxy-edge"]');
+    expect(edge).not.toBeNull();
+    fireEvent.click(edge!);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "app.example.test → edge-caddy" })).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getAllByTestId("map-trace").map((t) => t.textContent)).toEqual([
+      expect.stringContaining("/api/items"),
+      expect.stringContaining("/login"),
+    ]));
+  });
+
+  it("shows an empty state when the estate has no topology", async () => {
+    vi.spyOn(apiModule.api, "map").mockResolvedValue({
+      since: "", until: "", nodes: [], edges: [],
+      summary: { total_nodes: 0, active_nodes: 0, total_edges: 0, external_flows: 0, external_bytes: 0 },
+    });
+    at(<TrafficMap />);
+    expect(await screen.findByText("No topology yet")).toBeInTheDocument();
+    expect(screen.queryByTestId("map-canvas")).toBeNull();
   });
 
   it("re-queries when the range changes", async () => {
+    const spy = vi.spyOn(apiModule.api, "map");
     at(<TrafficMap />);
-    await screen.findAllByTestId("map-node");
+    await ready();
     await userEvent.click(screen.getByRole("tab", { name: "15m" }));
-    expect(await screen.findAllByTestId("map-node")).toHaveLength(entities.entities.length);
-  });
-
-  it("uses semantic tokens only, so it follows the light and dark themes", async () => {
-    at(<TrafficMap />);
-    const svg = await screen.findByTestId("map-svg");
-    expect(svg.outerHTML).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgb\(|hsl\(|(?:slate|gray|zinc|red|green|blue)-\d{2,3}/);
-  });
-});
-
-describe("navigation", () => {
-  it("lists Traffic Map under Observe and routes /map to it", async () => {
-    expect(NAV[0]!.label).toBe("Observe");
-    expect(NAV[0]!.items.map((i) => i.href)).toEqual(["/", "/map"]);
-    at(<App />, "/map");
-    expect(await screen.findAllByTestId("map-node")).not.toHaveLength(0);
-    expect(screen.getAllByText("Traffic Map").length).toBeGreaterThan(0);
+    await waitFor(() => expect(spy).toHaveBeenCalledWith("15m"));
   });
 });

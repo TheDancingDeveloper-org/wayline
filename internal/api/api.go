@@ -74,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/flows", op(http.HandlerFunc(s.flows)))
 	mux.Handle("GET /api/v1/http", op(http.HandlerFunc(s.httpEvents)))
 	mux.Handle("GET /api/v1/traces", op(http.HandlerFunc(s.traces)))
+	mux.Handle("GET /api/v1/map", op(http.HandlerFunc(s.trafficMap)))
 	mux.Handle("GET /api/v1/hosts", op(http.HandlerFunc(s.hosts)))
 	mux.Handle("GET /api/v1/plugins", op(http.HandlerFunc(s.plugins)))
 	mux.Handle("GET /api/v1/anomalies", op(http.HandlerFunc(s.anomalies)))
@@ -221,7 +222,12 @@ func (s *Server) entities(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entities": es, "edges": edges})
+	bindings, err := s.store.ListCurrentBindings(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entities": es, "edges": edges, "bindings": bindings})
 }
 
 func (s *Server) domains(w http.ResponseWriter, r *http.Request) {
@@ -318,6 +324,22 @@ func (s *Server) traces(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"traces": out})
+}
+
+// trafficMap returns the estate graph for the time range: tiered nodes,
+// declared and observed edges, and per-node telemetry.
+func (s *Server) trafficMap(w http.ResponseWriter, r *http.Request) {
+	tr, err := s.timeRange(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	m, err := correlator.BuildMap(r.Context(), s.store, tr)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
 }
 
 func (s *Server) hosts(w http.ResponseWriter, r *http.Request) {

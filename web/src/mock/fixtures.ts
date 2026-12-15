@@ -10,6 +10,9 @@ import type {
   FlowsResponse,
   HostSummary,
   HttpEvent,
+  MapEdge,
+  MapNode,
+  MapResponse,
   ObserverView,
   OverviewSummary,
   PluginsResponse,
@@ -42,6 +45,10 @@ export const entities: EntitiesResponse = {
     { id: "e3", from_entity_id: "proxy-edge", to_entity_id: "host-app", kind: "reverse_proxy", protocol: "http", port: 8080, observed: true, source: "caddy", updated_at: ago(2) },
     { id: "e4", from_entity_id: "dom-blog", to_entity_id: "proxy-edge", kind: "dns_proxy", observed: false, source: "cloudflare", updated_at: ago(5) },
     { id: "e5", from_entity_id: "proxy-edge", to_entity_id: "host-nas", kind: "reverse_proxy", protocol: "http", port: 2368, observed: true, source: "caddy", updated_at: ago(2) },
+  ],
+  bindings: [
+    { entity_id: "host-app", ip: "192.0.2.21", source: "opnsense", priority: 10, first_seen: ago(600), last_seen: ago(1) },
+    { entity_id: "lan-tv", ip: "192.0.2.88", source: "opnsense", priority: 5, first_seen: ago(600), last_seen: ago(4) },
   ],
 };
 
@@ -231,6 +238,9 @@ export async function mockFetch<T>(path: string, q: Query): Promise<T> {
     case "entities":
       body = entities;
       break;
+    case "map":
+      body = mapResponse;
+      break;
     case "domains":
       body = { domains };
       break;
@@ -263,3 +273,97 @@ export async function mockFetch<T>(path: string, q: Query): Promise<T> {
   }
   return structuredClone(body) as T;
 }
+
+const zeroMetrics = { requests: 0, errors_5xx: 0, bytes: 0, flows: 0, packets: 0 };
+type MockNode = Omit<MapNode, "metrics" | "ips" | "labels" | "active"> & Partial<MapNode>;
+const mapNode = (n: MockNode): MapNode => ({
+  ips: [],
+  labels: {},
+  active: false,
+  ...n,
+  metrics: { ...zeroMetrics, ...n.metrics },
+});
+const declared = (id: string, from: string, to: string, kind: string): MapEdge => ({
+  id, from, to, kind, declared: true, observed: false, requests: 0, errors_5xx: 0, bytes: 0, flows: 0, packets: 0,
+});
+const observed = (kind: string, from: string, to: string, m: Partial<MapEdge>): MapEdge => ({
+  id: `${kind}:${from}->${to}`, from, to, kind, declared: false, observed: true,
+  requests: 0, errors_5xx: 0, bytes: 0, flows: 0, packets: 0, ...m,
+});
+const hostMetrics = (host: string) => {
+  const h = hosts.find((x) => x.latest.host === host)!.latest;
+  return {
+    cpu_percent: h.cpu_percent, mem_used_bytes: h.mem_used_bytes, mem_total_bytes: h.mem_total_bytes,
+    netdata_detected: !!h.netdata_detected, netdata_url: h.netdata_url, tcp_established: h.tcp_established ?? 0,
+  };
+};
+
+/** /api/v1/map for the mock estate above. */
+export const mapResponse: MapResponse = (() => {
+  const nodes: MapNode[] = [
+    mapNode({ id: "internet:wan", kind: "internet", name: "Internet", source: "wayline", tier: "internet", active: true,
+      metrics: { ...zeroMetrics, requests: 60_860, errors_5xx: 40, flows: 3, bytes: 92_204_000, packets: 64_120 } }),
+    mapNode({ id: "dom-app", kind: "domain", name: "app.example.test", source: "cloudflare", tier: "domain", active: true,
+      metrics: { ...zeroMetrics, requests: 48_210, errors_5xx: 30, bytes: 912_000_000 } }),
+    mapNode({ id: "dom-blog", kind: "domain", name: "blog.example.test", source: "cloudflare", tier: "domain", active: true,
+      metrics: { ...zeroMetrics, requests: 12_650, errors_5xx: 10, bytes: 301_000_000 } }),
+    mapNode({ id: "dom-old", kind: "domain", name: "old.example.test", source: "cloudflare", tier: "domain" }),
+    mapNode({ id: "tun-1", kind: "tunnel", name: "edge-tunnel", source: "cloudflare", tier: "edge", active: true }),
+    mapNode({ id: "proxy-edge", kind: "proxy", name: "edge-caddy", zone_id: "edge", source: "caddy", tier: "edge", active: true,
+      metrics: { ...zeroMetrics, requests: 3, errors_5xx: 1, bytes: 2_168 } }),
+    mapNode({ id: "host-edge", kind: "host", name: "edge-01", zone_id: "edge", source: "agent", tier: "host", active: true,
+      ips: ["203.0.113.10"], labels: { ip: "203.0.113.10" }, host_metrics: hostMetrics("edge-01") }),
+    mapNode({ id: "ts-laptop", kind: "host", name: "laptop", zone_id: "overlay", source: "tailscale", tier: "host", active: true,
+      ips: ["198.51.100.7"], labels: { ip: "198.51.100.7" }, metrics: { ...zeroMetrics, flows: 1, bytes: 350_000, packets: 900 } }),
+    mapNode({ id: "ts-phone", kind: "host", name: "phone", zone_id: "overlay", source: "tailscale", tier: "host",
+      ips: ["198.51.100.8"], labels: { ip: "198.51.100.8" } }),
+    mapNode({ id: "host-app", kind: "host", name: "app-01", zone_id: "lan", source: "agent", tier: "host", active: true,
+      ips: ["192.0.2.21"], labels: { ip: "192.0.2.21" }, host_metrics: hostMetrics("app-01"),
+      metrics: { ...zeroMetrics, requests: 2, errors_5xx: 1, flows: 3, bytes: 16_550_000, packets: 13_000 } }),
+    mapNode({ id: "host-nas", kind: "host", name: "nas-01", zone_id: "lan", source: "agent", tier: "host", active: true,
+      ips: ["192.0.2.40"], labels: { ip: "192.0.2.40" }, host_metrics: hostMetrics("nas-01"),
+      metrics: { ...zeroMetrics, requests: 1, flows: 1, bytes: 12_000_000, packets: 9_000 } }),
+    mapNode({ id: "lan-printer", kind: "device", name: "printer", zone_id: "lan", source: "opnsense", tier: "workload", active: true,
+      ips: ["192.0.2.77"], labels: { ip: "192.0.2.77", mac: "02:00:5e:00:53:77" }, metrics: { ...zeroMetrics, flows: 1, bytes: 4_000, packets: 20 } }),
+    mapNode({ id: "lan-tv", kind: "device", name: "living-room-tv", zone_id: "lan", source: "opnsense", tier: "workload", active: true,
+      ips: ["192.0.2.88"], labels: { ip: "192.0.2.88", mac: "02:00:5e:00:53:88" }, metrics: { ...zeroMetrics, flows: 1, bytes: 88_000_000, packets: 61_000 } }),
+    mapNode({ id: "container:vpn-dl", kind: "container", name: "downloader", source: "egressy", tier: "workload", active: true,
+      ips: ["192.0.2.120"], labels: { vpn_gateway: "egressy", vpn_compliance: "compliant", vpn_tunnel_status: "up" },
+      vpn: { gateway: "egressy", compliance: "compliant", tunnel_status: "up" } }),
+    mapNode({ id: "container:vpn-leaky", kind: "container", name: "leaky-client", source: "egressy", tier: "workload", active: true,
+      ips: ["192.0.2.121"], labels: { vpn_gateway: "egressy", vpn_compliance: "non_compliant", vpn_tunnel_status: "down" },
+      vpn: { gateway: "egressy", compliance: "non_compliant", tunnel_status: "down" } }),
+    mapNode({ id: "svc-billing", kind: "service", name: "billing", source: "billing-enricher", tier: "workload" }),
+  ];
+  const edges: MapEdge[] = [
+    declared("e1", "dom-app", "tun-1", "cloudflare_tunnel"),
+    declared("e2", "tun-1", "proxy-edge", "cloudflare_tunnel"),
+    declared("e3", "proxy-edge", "host-app", "proxy_route"),
+    declared("e4", "dom-blog", "proxy-edge", "cloudflare_dns"),
+    declared("e5", "proxy-edge", "host-nas", "proxy_route"),
+    observed("http_trace", "internet:wan", "dom-app", { requests: 48_210, errors_5xx: 30, bytes: 912_000_000 }),
+    observed("http_trace", "internet:wan", "dom-blog", { requests: 12_650, errors_5xx: 10, bytes: 301_000_000 }),
+    observed("http_trace", "dom-app", "proxy-edge", { requests: 2, errors_5xx: 1, bytes: 2_168 }),
+    observed("http_trace", "proxy-edge", "host-app", { requests: 2, errors_5xx: 1, bytes: 2_168 }),
+    observed("http_trace", "dom-blog", "proxy-edge", { requests: 1, bytes: 900 }),
+    observed("http_trace", "proxy-edge", "host-nas", { requests: 1, bytes: 900 }),
+    observed("flow", "internet:wan", "host-app", { flows: 1, bytes: 4_200_000, packets: 3_100, protocols: ["tcp"], top_ports: [443] }),
+    observed("flow", "internet:wan", "lan-tv", { flows: 1, bytes: 88_000_000, packets: 61_000, protocols: ["tcp"], top_ports: [443] }),
+    observed("flow", "internet:wan", "lan-printer", { flows: 1, bytes: 4_000, packets: 20, protocols: ["udp"], top_ports: [53] }),
+    observed("flow", "host-app", "host-nas", { flows: 1, bytes: 12_000_000, packets: 9_000, protocols: ["tcp"], top_ports: [2049] }),
+    observed("flow", "ts-laptop", "host-app", { flows: 1, bytes: 350_000, packets: 900, protocols: ["tcp"], top_ports: [22] }),
+  ];
+  return {
+    since: ago(24 * 60),
+    until: ago(0),
+    nodes,
+    edges,
+    summary: {
+      total_nodes: nodes.length,
+      active_nodes: nodes.filter((n) => n.active).length,
+      total_edges: edges.length,
+      external_flows: 3,
+      external_bytes: 92_204_000,
+    },
+  };
+})();
