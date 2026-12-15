@@ -11,8 +11,8 @@ import { Security } from "../pages/Security";
 import type { SecurityIncident } from "../types";
 
 const at = (ui: React.ReactElement, path = "/") => render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>);
-const HOST = "aus-1.frugalusenet.com";
-const IP = "45.125.247.108";
+const HOST = "edge-1.example.net";
+const IP = "198.51.100.108";
 
 beforeEach(() => {
   vi.stubEnv("MODE", "mock");
@@ -59,7 +59,7 @@ describe("PTR names in views", () => {
     expect(within(rows[1]!).queryByTestId("ptr-host")).toBeNull();
     const box = screen.getByRole("textbox");
     const { default: userEvent } = await import("@testing-library/user-event");
-    await userEvent.type(box, "frugalusenet");
+    await userEvent.type(box, "example.net");
     await waitFor(() => expect(screen.getAllByTestId("flow-row")).toHaveLength(1));
     await userEvent.clear(box);
     await userEvent.type(box, "203.0.113.9");

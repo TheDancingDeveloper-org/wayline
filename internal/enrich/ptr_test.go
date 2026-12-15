@@ -36,14 +36,14 @@ func TestHitMissAndNormalisation(t *testing.T) {
 	var calls atomic.Int32
 	p := NewPTR(PTROptions{LookupAddr: func(_ context.Context, a string) ([]string, error) {
 		calls.Add(1)
-		return []string{"AUS-1.Example.COM."}, nil
+		return []string{"EDGE-1.Example.NET."}, nil
 	}})
 	defer p.Close()
-	if got := p.Lookup("45.125.247.108"); got != "" {
+	if got := p.Lookup("198.51.100.108"); got != "" {
 		t.Fatalf("first lookup must miss, got %q", got)
 	}
-	waitFor(t, func() bool { return p.Lookup("45.125.247.108") != "" })
-	if got := p.Lookup("45.125.247.108"); got != "aus-1.example.com" {
+	waitFor(t, func() bool { return p.Lookup("198.51.100.108") != "" })
+	if got := p.Lookup("198.51.100.108"); got != "edge-1.example.net" {
 		t.Fatalf("got %q", got)
 	}
 	if calls.Load() != 1 {
