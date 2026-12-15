@@ -10,7 +10,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -28,13 +30,57 @@ type Client struct {
 	IPv4        string `json:"ipv4_address"`
 	IPv6        string `json:"ipv6_address"`
 	Compliant   bool   `json:"compliant"`
+	UsageID     string `json:"usage_id"`
+	Running     bool   `json:"running"`
+}
+
+// ClientList decodes the snapshot's clients, which Egressy v2 serves as an
+// object keyed by container_id. A JSON array and null are also accepted.
+type ClientList []Client
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (l *ClientList) UnmarshalJSON(b []byte) error {
+	b = []byte(strings.TrimSpace(string(b)))
+	switch {
+	case len(b) == 0 || string(b) == "null":
+		*l = nil
+		return nil
+	case b[0] == '[':
+		var arr []Client
+		if err := json.Unmarshal(b, &arr); err != nil {
+			return err
+		}
+		*l = arr
+		return nil
+	case b[0] == '{':
+		var m map[string]Client
+		if err := json.Unmarshal(b, &m); err != nil {
+			return err
+		}
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make([]Client, 0, len(keys))
+		for _, k := range keys {
+			c := m[k]
+			if c.ContainerID == "" {
+				c.ContainerID = k
+			}
+			out = append(out, c)
+		}
+		*l = out
+		return nil
+	}
+	return errors.New("clients must be an object, array or null")
 }
 
 // Status is the part of the Egressy v2 snapshot this plugin reads.
 type Status struct {
-	Protection   string   `json:"protection"`
-	Availability string   `json:"availability"`
-	Clients      []Client `json:"clients"`
+	Protection   string     `json:"protection"`
+	Availability string     `json:"availability"`
+	Clients      ClientList `json:"clients"`
 }
 
 // Fetcher gets the current Egressy status.
@@ -137,11 +183,84 @@ func entityKeys(en plugin.Entity) []string {
 }
 
 func clientKeys(c Client) []string {
-	keys := []string{c.Name, c.IPv4, c.IPv6}
+	keys := []string{c.Name, c.UsageID, c.IPv4, c.IPv6}
 	if len(c.ContainerID) >= 12 {
 		keys = append(keys, c.ContainerID, c.ContainerID[:12])
 	}
 	return keys
+}
+
+// Sync implements pluginsdk.Syncer: one entity per enrolled client, with
+// address bindings. When Egressy is unreachable it returns an empty topology.
+func (e *Enricher) Sync(ctx context.Context) (plugin.Topology, error) {
+	st, ok := e.snapshot(ctx)
+	if !ok {
+		return plugin.Topology{}, nil
+	}
+	nowFn := time.Now
+	if e.Now != nil {
+		nowFn = e.Now
+	}
+	now := nowFn()
+	link := safePublicURL(e.PublicURL)
+	tunnel := st.Availability
+	if tunnel == "" {
+		tunnel = "unknown"
+	}
+	var t plugin.Topology
+	for _, c := range st.Clients {
+		id := c.ContainerID
+		if id == "" {
+			id = c.UsageID
+		}
+		if id == "" {
+			continue
+		}
+		name := c.Name
+		if name == "" {
+			name = c.UsageID
+		}
+		if name == "" {
+			name = id
+		}
+		compliance := "non_compliant"
+		if c.Compliant {
+			compliance = "compliant"
+		}
+		labels := map[string]string{
+			"container_id":      c.ContainerID,
+			"running":           fmt.Sprint(c.Running),
+			"vpn_gateway":       "egressy",
+			"vpn_compliance":    compliance,
+			"vpn_tunnel_status": tunnel,
+		}
+		if c.UsageID != "" {
+			labels["usage_id"] = c.UsageID
+		}
+		if c.IPv4 != "" {
+			labels["ipv4_address"] = c.IPv4
+		}
+		if c.IPv6 != "" {
+			labels["ipv6_address"] = c.IPv6
+		}
+		if link != "" {
+			labels["link.egressy"] = link
+		}
+		entityID := "egressy:" + id
+		t.Entities = append(t.Entities, plugin.Entity{
+			ID: entityID, Kind: "container", Name: name, Source: "egressy", Labels: labels, UpdatedAt: now,
+		})
+		for _, raw := range []string{c.IPv4, c.IPv6} {
+			if _, err := netip.ParseAddr(raw); err != nil {
+				continue
+			}
+			t.Bindings = append(t.Bindings, plugin.AddressBinding{
+				EntityID: entityID, IP: raw, Hostname: c.Name, Source: "egressy",
+				Priority: 55, FirstSeen: now, LastSeen: now.Add(5 * time.Minute),
+			})
+		}
+	}
+	return t, nil
 }
 
 // Enrich implements pluginsdk.Enricher. When Egressy cannot be reached it

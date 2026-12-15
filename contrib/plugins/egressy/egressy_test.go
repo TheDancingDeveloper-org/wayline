@@ -140,3 +140,108 @@ func TestStatusCachedWithinTTL(t *testing.T) {
 		t.Fatalf("after TTL: hits=%d err=%v", hits, err)
 	}
 }
+
+const v2JSON = `{"schema_version":2,"protection":"enforced","availability":"healthy","clients":{
+ "k8s-b":{"container_id":"k8s-bbbbbbbbbbbbbb","usage_id":"ns/b","name":"beta","ipv4_address":"172.30.0.242","ipv6_address":null,"compliant":false,"running":false},
+ "k8s-a":{"container_id":"","usage_id":"ns/a","name":"alpha","ipv4_address":"172.30.0.241","ipv6_address":"2001:db8::1","compliant":true,"running":true}
+}}`
+
+type fakeFetcher struct {
+	st  Status
+	err error
+}
+
+func (f fakeFetcher) Fetch(context.Context) (Status, error) { return f.st, f.err }
+
+func TestDecodeV2ClientsMap(t *testing.T) {
+	var st Status
+	if err := json.Unmarshal([]byte(v2JSON), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Clients) != 2 || st.Clients[0].Name != "alpha" || st.Clients[1].Name != "beta" {
+		t.Fatalf("clients = %+v", st.Clients)
+	}
+	a := st.Clients[0]
+	if a.ContainerID != "k8s-a" || a.UsageID != "ns/a" || !a.Running || a.IPv6 != "2001:db8::1" {
+		t.Fatalf("alpha = %+v", a)
+	}
+	if b := st.Clients[1]; b.IPv6 != "" || b.Running || b.ContainerID != "k8s-bbbbbbbbbbbbbb" {
+		t.Fatalf("beta = %+v", b)
+	}
+}
+
+func TestDecodeClientsArrayAndNull(t *testing.T) {
+	var st Status
+	if err := json.Unmarshal([]byte(statusJSON), &st); err != nil || len(st.Clients) != 2 {
+		t.Fatalf("array: %+v %v", st, err)
+	}
+	st = Status{}
+	if err := json.Unmarshal([]byte(`{"clients":null}`), &st); err != nil || len(st.Clients) != 0 {
+		t.Fatalf("null: %+v %v", st, err)
+	}
+	if err := json.Unmarshal([]byte(`{"clients":"x"}`), &st); err == nil {
+		t.Fatal("string clients accepted")
+	}
+}
+
+func TestSyncEmitsEntitiesAndBindings(t *testing.T) {
+	var st Status
+	if err := json.Unmarshal([]byte(v2JSON), &st); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(10_000, 0)
+	e := &Enricher{Fetcher: fakeFetcher{st: st}, PublicURL: "https://egressy.example.test/", TTL: time.Minute, Now: func() time.Time { return now }}
+	top, err := e.Sync(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(top.Entities) != 2 || len(top.Bindings) != 3 {
+		t.Fatalf("topology = %+v", top)
+	}
+	en := top.Entities[0]
+	l := en.Labels
+	if en.ID != "egressy:k8s-a" || en.Kind != "container" || en.Name != "alpha" || en.Source != "egressy" ||
+		l["vpn_compliance"] != "compliant" || l["vpn_tunnel_status"] != "healthy" || l["vpn_gateway"] != "egressy" ||
+		l["running"] != "true" || l["usage_id"] != "ns/a" || l["ipv4_address"] != "172.30.0.241" ||
+		l["ipv6_address"] != "2001:db8::1" || l["link.egressy"] != "https://egressy.example.test/" {
+		t.Fatalf("entity = %+v", en)
+	}
+	if l := top.Entities[1].Labels; l["vpn_compliance"] != "non_compliant" || l["running"] != "false" {
+		t.Fatalf("beta labels = %v", l)
+	}
+	if _, ok := top.Entities[1].Labels["ipv6_address"]; ok {
+		t.Error("null ipv6 emitted")
+	}
+	b := top.Bindings[0]
+	if b.EntityID != "egressy:k8s-a" || b.IP != "172.30.0.241" || b.Hostname != "alpha" || b.Priority != 55 ||
+		!b.FirstSeen.Equal(now) || !b.LastSeen.Equal(now.Add(5*time.Minute)) {
+		t.Fatalf("binding = %+v", b)
+	}
+}
+
+func TestSyncUnreachableIsEmpty(t *testing.T) {
+	e := &Enricher{Fetcher: fakeFetcher{err: context.DeadlineExceeded}, TTL: time.Minute}
+	top, err := e.Sync(context.Background())
+	if err != nil || len(top.Entities) != 0 || len(top.Bindings) != 0 {
+		t.Fatalf("top=%+v err=%v", top, err)
+	}
+}
+
+func TestEnrichMatchesNameUsageIDIPAndContainerPrefix(t *testing.T) {
+	var st Status
+	if err := json.Unmarshal([]byte(v2JSON), &st); err != nil {
+		t.Fatal(err)
+	}
+	e := &Enricher{Fetcher: fakeFetcher{st: st}, TTL: time.Minute}
+	ents := []plugin.Entity{
+		{ID: "x:1", Name: "alpha"},
+		{ID: "x:2", Name: "n", Labels: map[string]string{"container": "ns/b"}},
+		{ID: "x:3", Name: "n", Labels: map[string]string{"ip": "172.30.0.241"}},
+		{ID: "x:4", Name: "k8s-bbbbbbbb"},
+		{ID: "x:5", Name: "nomatch"},
+	}
+	out, err := e.Enrich(context.Background(), ents)
+	if err != nil || len(out) != 4 {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+}

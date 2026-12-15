@@ -77,7 +77,7 @@ func run() error {
 	}
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           &pluginsdk.EnricherHandler{Token: tok, Enricher: enr},
+		Handler:           &pluginsdk.EnricherHandler{Token: tok, Syncer: enr, Enricher: enr},
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	slog.Info("egressy plugin listening", "addr", addr)
