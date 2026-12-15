@@ -398,6 +398,21 @@ export interface SecurityRule {
   updated_at: string;
 }
 
+/** A rule a plugin reports; Wayline only shows it, never edits it. */
+export interface ExternalSecurityRule {
+  id: string;
+  source: string;
+  /** Group the rule belongs to. A rule whose category is "collection" describes the group itself. */
+  collection?: string;
+  name: string;
+  description?: string;
+  category?: string;
+  version?: string;
+  enabled: boolean;
+  read_only: boolean;
+  updated_at: string;
+}
+
 export interface SecurityIncident {
   id: string;
   rule_id: string;

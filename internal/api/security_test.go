@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -517,5 +518,99 @@ func TestSecurityPolicyEndpoints(t *testing.T) {
 	}
 	if r := f.do("PATCH", "/api/v1/security/policy", "", `{"auto_block_min_severity":"off"}`); r.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated = %d", r.Code)
+	}
+}
+
+func TestPluginRulesReplaceAtomicallyPerSource(t *testing.T) {
+	f := newSecFixture(t, false)
+	post := func(tok, body string) int { return f.do("POST", "/api/v1/plugins/rules", tok, body).Code }
+	if c := post("", `{"rules":[]}`); c != 401 {
+		t.Fatalf("unauthenticated: %d", c)
+	}
+	for _, tok := range []string{operatorToken, f.agent} {
+		if c := post(tok, `{"rules":[]}`); c != 403 {
+			t.Fatalf("non-plugin token: %d", c)
+		}
+	}
+	if c := post(f.plugin, `{"source":"someone-else","rules":[]}`); c != 400 {
+		t.Fatalf("foreign source: %d", c)
+	}
+	if c := post(f.plugin, `{"rules":[{"id":""}]}`); c != 400 {
+		t.Fatalf("empty id: %d", c)
+	}
+	if c := post(f.plugin, `{"rules":[{"id":"a"},{"id":"a"}]}`); c != 400 {
+		t.Fatalf("duplicate id: %d", c)
+	}
+	if c := post(f.plugin, `{"source":"intel-feed","rules":[{"id":"r1","collection":"c1","name":"One","enabled":true,"read_only":false},{"id":"r2","collection":"c1","enabled":true}]}`); c != 200 {
+		t.Fatalf("push: %d", c)
+	}
+	// A second source must survive the first source's replacement.
+	other, _, _ := f.store.CreateToken(context.Background(), plugin.TokenPlugin, "other-ids")
+	if c := post(other, `{"rules":[{"id":"x","collection":"k","enabled":true}]}`); c != 200 {
+		t.Fatalf("other push: %d", c)
+	}
+	list := func() []plugin.ExternalSecurityRule {
+		var out struct {
+			Rules    []plugin.SecurityRule         `json:"rules"`
+			External []plugin.ExternalSecurityRule `json:"external_rules"`
+		}
+		jsonOf(t, f.do("GET", "/api/v1/security/rules", operatorToken, ""), &out)
+		if len(out.Rules) == 0 {
+			t.Fatal("built-in rules missing")
+		}
+		return out.External
+	}
+	ext := list()
+	if len(ext) != 3 {
+		t.Fatalf("external = %+v", ext)
+	}
+	for _, e := range ext {
+		if !e.ReadOnly || e.Source == "" {
+			t.Fatalf("rule not read-only / sourced: %+v", e)
+		}
+	}
+	if c := post(f.plugin, `{"rules":[{"id":"r2","collection":"c1","enabled":true}]}`); c != 200 {
+		t.Fatalf("replace: %d", c)
+	}
+	ext = list()
+	if len(ext) != 2 {
+		t.Fatalf("after replace = %+v", ext)
+	}
+	for _, e := range ext {
+		if e.ID == "r1" {
+			t.Fatalf("removed rule survived: %+v", e)
+		}
+	}
+	if c := post(f.plugin, `{"rules":[]}`); c != 200 {
+		t.Fatalf("clear: %d", c)
+	}
+	if ext = list(); len(ext) != 1 || ext[0].Source != "other-ids" {
+		t.Fatalf("after clear = %+v", ext)
+	}
+}
+
+func TestPluginRulesCapAndPatchGuard(t *testing.T) {
+	f := newSecFixture(t, false)
+	var b strings.Builder
+	b.WriteString(`{"rules":[`)
+	for i := 0; i <= plugin.MaxExternalRules; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"id":"r%d"}`, i)
+	}
+	b.WriteString("]}")
+	if r := f.do("POST", "/api/v1/plugins/rules", f.plugin, b.String()); r.Code != 413 {
+		t.Fatalf("over cap: %d", r.Code)
+	}
+	if r := f.do("POST", "/api/v1/plugins/rules", f.plugin, `{"rules":[{"id":"ext-1","enabled":true}]}`); r.Code != 200 {
+		t.Fatalf("push: %d", r.Code)
+	}
+	r := f.do("PATCH", "/api/v1/security/rules/ext-1", operatorToken, `{"enabled":false}`)
+	if r.Code != 403 || !strings.Contains(r.Body.String(), "read-only") {
+		t.Fatalf("patch external: %d %s", r.Code, r.Body.String())
+	}
+	if r := f.do("PATCH", "/api/v1/security/rules/nope", operatorToken, `{"mode":"observe"}`); r.Code != 404 {
+		t.Fatalf("unknown rule: %d", r.Code)
 	}
 }

@@ -270,3 +270,36 @@ func TestSecuritySettings(t *testing.T) {
 		t.Fatalf("get = %q %v %v", v, ok, err)
 	}
 }
+
+func TestExternalRulesReplacePerSource(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	rs := func(ids ...string) []plugin.ExternalSecurityRule {
+		var out []plugin.ExternalSecurityRule
+		for _, id := range ids {
+			out = append(out, plugin.ExternalSecurityRule{ID: id, Collection: "c", Name: id, Enabled: true})
+		}
+		return out
+	}
+	if err := s.ReplaceExternalRules(ctx, "a", rs("1", "2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceExternalRules(ctx, "b", rs("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceExternalRules(ctx, "a", rs("2", "3")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ListExternalRules(ctx)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("rules = %+v, %v", got, err)
+	}
+	for _, r := range got {
+		if !r.ReadOnly || (r.Source == "a" && r.ID == "1") {
+			t.Fatalf("bad rule %+v", r)
+		}
+	}
+	if err := s.ReplaceExternalRules(ctx, "", nil); err == nil {
+		t.Fatal("empty source accepted")
+	}
+}

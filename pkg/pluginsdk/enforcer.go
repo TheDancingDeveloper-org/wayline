@@ -145,3 +145,17 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, v any) bool {
 func (c *Client) PushDecisions(ctx context.Context, decisions []plugin.SecurityDecision) (int, error) {
 	return c.ingest(ctx, "decisions", map[string]any{"decisions": decisions})
 }
+
+// PushRules replaces the rules this plugin reports on the server
+// (POST /api/v1/plugins/rules). The server takes the source from the token;
+// a rule left out of rules disappears. It returns how many were accepted.
+func (c *Client) PushRules(ctx context.Context, rules []plugin.ExternalSecurityRule) (int, error) {
+	var out struct {
+		Accepted int `json:"accepted"`
+	}
+	if rules == nil {
+		rules = []plugin.ExternalSecurityRule{}
+	}
+	err := c.post(ctx, "/api/"+APIVersion+"/plugins/rules", map[string]any{"rules": rules}, http.StatusOK, &out)
+	return out.Accepted, err
+}

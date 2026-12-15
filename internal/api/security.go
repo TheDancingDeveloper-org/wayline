@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ func (s *Server) routeSecurity(mux *http.ServeMux, op func(http.Handler) http.Ha
 	mux.Handle("POST /api/v1/security/allowlist", op(http.HandlerFunc(s.secAddAllowlist)))
 	mux.Handle("DELETE /api/v1/security/allowlist/{id}", op(http.HandlerFunc(s.secDeleteAllowlist)))
 	mux.Handle("GET /api/v1/security/enforcers", op(http.HandlerFunc(s.secEnforcers)))
+	mux.Handle("POST /api/v1/plugins/rules", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.pluginRules)))
 	mux.Handle("POST /api/v1/ingest/decisions", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.ingestDecisions)))
 }
 
@@ -210,7 +212,12 @@ func (s *Server) secRules(w http.ResponseWriter, r *http.Request) {
 		s.secFail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rules": rs, "detector_enabled": s.sec.Enabled()})
+	ext, err := s.secStore.ListExternalRules(r.Context())
+	if err != nil {
+		s.secFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rules": rs, "external_rules": ext, "detector_enabled": s.sec.Enabled()})
 }
 
 func (s *Server) secPolicy(w http.ResponseWriter, r *http.Request) {
@@ -254,6 +261,13 @@ func (s *Server) secPatchRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule, err := s.secStore.GetSecurityRule(r.Context(), r.PathValue("id"))
+	if errors.Is(err, plugin.ErrNotFound) {
+		if ext, lerr := s.secStore.ListExternalRules(r.Context()); lerr == nil &&
+			slices.ContainsFunc(ext, func(e plugin.ExternalSecurityRule) bool { return e.ID == r.PathValue("id") }) {
+			writeError(w, http.StatusForbidden, "this rule is managed by an external plugin and is read-only")
+			return
+		}
+	}
 	if err != nil {
 		s.secFail(w, r, err)
 		return
@@ -391,4 +405,58 @@ func (s *Server) ingestDecisions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) audit(r *http.Request, action, subject string) {
 	p, _ := PrincipalFrom(r.Context())
 	s.log.Info("security action", "action", action, "subject", subject, "principal", p.Kind, "user", p.Name)
+}
+
+// pluginRules atomically replaces the rules a plugin reports. The source is
+// the plugin's token identity, never a name a body can pick.
+func (s *Server) pluginRules(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	var body struct {
+		Source string                        `json:"source"`
+		Rules  []plugin.ExternalSecurityRule `json:"rules"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	p, _ := PrincipalFrom(r.Context())
+	if slices.ContainsFunc(append([]string{plugin.SourceWayline}, reservedSources...), func(r string) bool { return strings.EqualFold(r, p.Name) }) {
+		writeError(w, http.StatusForbidden, "this token's name is reserved")
+		return
+	}
+	if body.Source != "" && !strings.EqualFold(body.Source, p.Name) {
+		writeError(w, http.StatusBadRequest, "source must be omitted or match the token's identity")
+		return
+	}
+	if len(body.Rules) > plugin.MaxExternalRules {
+		writeError(w, http.StatusRequestEntityTooLarge, "too many rules")
+		return
+	}
+	seen := make(map[string]bool, len(body.Rules))
+	for i := range body.Rules {
+		e := &body.Rules[i]
+		e.Source = p.Name
+		e.ReadOnly = true
+		e.ID, e.Name = strings.TrimSpace(e.ID), strings.TrimSpace(e.Name)
+		if e.Name == "" {
+			e.Name = e.ID
+		}
+		if e.ID == "" || len(e.ID) > 200 || len(e.Name) > 200 || len(e.Collection) > 200 ||
+			len(e.Description) > 2000 || len(e.Category) > 100 || len(e.Version) > 100 {
+			writeError(w, http.StatusBadRequest, "rule "+strconv.Itoa(i)+" is invalid")
+			return
+		}
+		if seen[e.ID] {
+			writeError(w, http.StatusBadRequest, "rule "+strconv.Itoa(i)+" repeats an id")
+			return
+		}
+		seen[e.ID] = true
+	}
+	if err := s.secStore.ReplaceExternalRules(r.Context(), p.Name, body.Rules); err != nil {
+		s.secFail(w, r, err)
+		return
+	}
+	s.audit(r, "plugin rules", p.Name)
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": len(body.Rules)})
 }
