@@ -273,6 +273,28 @@ export function Overview() {
                                   {t.name || t.ip}
                                 </Link>
                                 {t.name && <div className="font-mono text-xs text-muted-foreground">{t.ip}</div>}
+                                {((t.top_ports?.length ?? 0) > 0 || (t.targets?.length ?? 0) > 0) && (
+                                  <div className="mt-1 flex flex-wrap items-center gap-1 text-xs" data-testid="talker-detail">
+                                    {t.top_ports?.map((p) => (
+                                      <span key={p.port} className="rounded bg-[rgb(var(--ch-elevated))] px-1.5 py-0.5 font-mono" data-testid="talker-port">
+                                        {p.port}
+                                      </span>
+                                    ))}
+                                    {(t.targets?.length ?? 0) > 0 && <span aria-hidden="true">→</span>}
+                                    {t.targets?.map((g) => (
+                                      <Link
+                                        key={g.ip}
+                                        className="max-w-full break-all rounded border px-1.5 py-0.5 hover:underline"
+                                        to={g.entity_id ? "/hosts" : `/flows?ip=${encodeURIComponent(g.ip)}`}
+                                        title={`${g.ip}: ${bytes(g.bytes)}, ${num(g.flows)} flows`}
+                                        data-testid="talker-target"
+                                      >
+                                        {g.name ? `${g.name} ` : ""}
+                                        <span className="font-mono text-muted-foreground">{g.ip}</span>
+                                      </Link>
+                                    ))}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-1.5 pr-2">
                                 <Badge variant={directionVariant(t.direction)}>{directionLabel(t.direction)}</Badge>

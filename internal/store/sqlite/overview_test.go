@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -108,5 +109,60 @@ func TestOverviewDetail(t *testing.T) {
 	empty, err := s.Overview(ctx, plugin.TimeRange{From: base.AddDate(0, 0, -400), To: base.AddDate(0, 0, -399)})
 	if err != nil || empty.Series == nil || empty.TopTalkers == nil || empty.EntityCounts.BySource == nil {
 		t.Fatalf("empty overview = %+v, %v", empty, err)
+	}
+}
+
+func TestTopTalkerTargetsAndPorts(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	at := base.Add(-20 * time.Minute)
+	if err := s.UpsertEntities(ctx, []plugin.Entity{{ID: "host:a", Kind: "host", Name: "host-a", Source: "docker"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertBindings(ctx, []plugin.AddressBinding{
+		{EntityID: "host:a", IP: "192.168.1.216", Source: "docker", FirstSeen: base.Add(-time.Hour), LastSeen: base},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A download: a small request out to the service port, a large return leg
+	// whose destination is the client's ephemeral port.
+	if err := s.WriteFlows(ctx, []plugin.FlowEvent{
+		{Time: at, Observer: "fw", SrcIP: "192.168.1.216", DstIP: "203.0.113.9", DstPort: 563, Protocol: "tcp", Bytes: 100, Packets: 1},
+		{Time: at, Observer: "fw", SrcIP: "203.0.113.9", DstIP: "192.168.1.216", DstPort: 59546, Protocol: "tcp", Bytes: 5000, Packets: 5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	o, err := s.Overview(ctx, plugin.TimeRange{From: base.Add(-time.Hour), To: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ext *plugin.TopTalker
+	for i := range o.TopTalkers {
+		if o.TopTalkers[i].IP == "203.0.113.9" {
+			ext = &o.TopTalkers[i]
+		}
+	}
+	if ext == nil {
+		t.Fatalf("no external talker: %+v", o.TopTalkers)
+	}
+	if len(ext.Targets) != 1 || ext.Targets[0].IP != "192.168.1.216" || ext.Targets[0].Name != "host-a" ||
+		ext.Targets[0].EntityID != "host:a" || ext.Targets[0].Bytes != 5100 || ext.Targets[0].Flows != 2 {
+		t.Fatalf("targets = %+v", ext.Targets)
+	}
+	if len(ext.TopPorts) != 1 || ext.TopPorts[0].Port != "tcp/563" || ext.TopPorts[0].Bytes != 5100 {
+		t.Fatalf("top ports = %+v", ext.TopPorts)
+	}
+	b, err := json.Marshal(ext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"ip", "direction", "bytes", "flows", "targets", "top_ports"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("json missing %q: %s", k, b)
+		}
 	}
 }
