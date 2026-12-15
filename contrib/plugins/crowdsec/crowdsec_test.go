@@ -463,7 +463,7 @@ func TestPushModeRegistersAndPushesTopology(t *testing.T) {
 		case "/api/v1/ingest/entities":
 			_ = json.NewDecoder(r.Body).Decode(&pushed)
 			w.WriteHeader(http.StatusAccepted)
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"accepted":%d}`, len(pushed.Entities))))
+			_, _ = fmt.Fprintf(w, `{"accepted":%d}`, len(pushed.Entities))
 		default:
 			http.NotFound(w, r)
 		}
