@@ -54,6 +54,7 @@ An unknown or revoked token gets 401.
 | `POST /api/v1/ingest/flows` | `{"flows":[FlowEvent]}` | 202 |
 | `POST /api/v1/ingest/http` | `{"events":[HttpEvent]}` | 202 |
 | `POST /api/v1/ingest/metrics` | `{"snapshots":[HostMetricSnapshot]}` | 202 |
+| `POST /api/v1/ingest/decisions` | `{"decisions":[SecurityDecision]}` (plugin tokens only, at most 1,000) | 202 |
 
 Manifest fields `name`, `kind` and `version` are 1–64 characters of letters,
 digits, `.`, `_` and `-`. `capabilities` is a subset of `entities`, `routes`,
@@ -170,10 +171,96 @@ UI applies the same http(s)-only rule to them.
 
 ## 4. Security rules
 
-- Wayline is read-only. Plugins report what they observe; Wayline never acts
-  on a plugin's answer beyond storing it.
+- Wayline is read-only by default. Plugins report what they observe; Wayline
+  never acts on a plugin's answer beyond storing it. The one exception is an
+  enforcer plugin (section 5), which an operator registers and promotes
+  explicitly.
 - Use one plugin token per plugin, and revoke it when the plugin is retired.
 - Never log a token. Connector secrets never appear in logs, API responses or
   error strings.
 - Plugin-supplied links are untrusted: only http(s) URLs are stored by the
   enricher runner or rendered by the UI.
+
+## 5. Security domain and enforcer plugins
+
+Wayline has a vendor-agnostic Security domain: incidents, decisions,
+enforcement receipts, rules and an allowlist (`/api/v1/security/*`, stored in
+SQLite). Core names no firewall, CDN or ban daemon. Anything that really
+blocks traffic is an external **enforcer** plugin.
+
+### Safe by default
+
+- The four built-in rules (`multi-domain-scanner`, `http-4xx-spray`,
+  `auth-bruteforce`, `port-scan-burst`) start in `observe` mode: they record
+  incidents and do nothing else. The detector runs only with
+  `security.enabled: true`; the read-only API is served either way.
+- A rule enforces only when an operator promotes it to `approve` (an operator
+  approves each incident) or `enforce` (automatic, with the safety gate and
+  circuit breaker below), and only through registered enforcers. With no
+  enforcer a decision is a `simulated` record.
+- A new `type: enforcer` connector defaults to `mode: dry_run`: it is sent
+  the decision with `dry_run: true` and must change nothing.
+
+### Safety gate and circuit breaker
+
+Nothing can create a decision for an invalid, unspecified or too-wide target
+(automatic: wider than /24 or /48; manual: wider than /16 or /32), private
+(RFC 1918, ULA), CGNAT/overlay (`100.64.0.0/10`), loopback, link-local or
+multicast space, an address bound to a known estate entity (priority 40 and
+up), a public CDN/proxy edge range or a `security.protected_cidrs` range, or
+anything on the allowlist. A refusal is a 409 that says why. The breaker caps
+automatic enforcements per rule (default 20 per 10 minutes); on a spike it
+demotes the rule to `approve` and records a `security_breaker_tripped`
+anomaly. Revoking or allowlisting lifts the decision on every enforcer that
+applied it; expired decisions are lifted by a periodic sweep that retries
+failed revokes.
+
+### Configuration
+
+```yaml
+security:
+  enabled: true            # run the detector (default false)
+  interval: 30s            # detector, expiry sweep and enforcer polling
+  default_ttl: 1h
+  max_auto_blocks_per_10m: 20
+  breaker_window: 10m
+  protected_cidrs: [198.51.100.0/24]
+  allowlist: [203.0.113.5]
+  rules:
+    http-4xx-spray: {mode: approve, threshold: 50}   # applied when first seeded
+connectors:
+  edge-fw:
+    enabled: true
+    type: enforcer
+    url: https://fw.internal.example
+    bearer_token_env: WAYLINE_FW_TOKEN
+    mode: enforce          # or dry_run (default)
+    timeout: 10s
+    scopes: ip,cidr        # optional filters
+    actions: block,challenge
+```
+
+### Enforcer protocol
+
+Wayline calls the enforcer with its bearer token, never following redirects:
+
+| Call | Body | Answer |
+| --- | --- | --- |
+| `GET /status` | none | `EnforcerStatusResponse`: `healthy`, `scopes`, `actions`, `active_count`, `version` |
+| `POST /enforce` | `EnforceRequest`: `decision_id`, `target`, `scope`, `action`, `ttl_sec`, `reason`, `category`, `dry_run` | `EnforceResponse`: `applied`, `dry_run`, `external_id`, `expires_at` |
+| `POST /revoke` | `RevokeRequest`: `decision_id`, `target`, `external_id` | `RevokeResponse`: `revoked` |
+
+`pluginsdk.EnforcerHandler` serves this for an `Enforcer` implementation:
+constant-time bearer check (an unset token refuses everything), strict JSON,
+size limit and 405 on a wrong method. It validates requests with
+`EnforceRequest.Validate`. Each enforcer has a timeout and a circuit breaker;
+what each did is stored as an `EnforcementReceipt`.
+
+### Push threat-intel plugins
+
+A plugin with a `wl_plug_` token can `PushDecisions` (`POST
+/api/v1/ingest/decisions`). The source is the token's name. Wayline stores and
+shows these decisions (and puts a `threat` on matching map nodes) but does not
+enforce them. Generic `annotation.threat_*` entity labels (`status`,
+`category`, `source`, `action`, `url`, `expires_at`) also surface as a map
+node's `threat`.

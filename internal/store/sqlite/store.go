@@ -30,7 +30,10 @@ type Store struct {
 	now        func() time.Time
 }
 
-var _ plugin.Store = (*Store)(nil)
+var (
+	_ plugin.Store         = (*Store)(nil)
+	_ plugin.SecurityStore = (*Store)(nil)
+)
 
 // Option configures a Store.
 type Option func(*Store)
@@ -236,6 +239,81 @@ CREATE TABLE anomalies (
 	severity TEXT NOT NULL DEFAULT '',
 	detected_at INTEGER NOT NULL,
 	UNIQUE (kind, subject)
+);
+`,
+	// 2: Security domain.
+	`
+CREATE TABLE security_rules (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL DEFAULT '',
+	description TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	mode TEXT NOT NULL DEFAULT 'observe',
+	window_sec INTEGER NOT NULL DEFAULT 300,
+	threshold INTEGER NOT NULL DEFAULT 0,
+	min_domains INTEGER NOT NULL DEFAULT 0,
+	action TEXT NOT NULL DEFAULT 'block',
+	ttl_sec INTEGER NOT NULL DEFAULT 3600,
+	updated_at INTEGER NOT NULL
+);
+CREATE TABLE security_incidents (
+	id TEXT PRIMARY KEY,
+	rule_id TEXT NOT NULL,
+	category TEXT NOT NULL DEFAULT '',
+	severity TEXT NOT NULL DEFAULT 'low',
+	source TEXT NOT NULL DEFAULT '',
+	target TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'open',
+	summary TEXT NOT NULL DEFAULT '',
+	note TEXT NOT NULL DEFAULT '',
+	domains TEXT NOT NULL DEFAULT '[]',
+	sample_paths TEXT NOT NULL DEFAULT '[]',
+	hit_count INTEGER NOT NULL DEFAULT 0,
+	first_seen INTEGER NOT NULL,
+	last_seen INTEGER NOT NULL,
+	decision_id TEXT NOT NULL DEFAULT '',
+	external_url TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX security_incidents_dedup ON security_incidents (rule_id, target, last_seen);
+CREATE INDEX security_incidents_status ON security_incidents (status, last_seen);
+CREATE INDEX security_incidents_target ON security_incidents (target);
+CREATE TABLE security_decisions (
+	id TEXT PRIMARY KEY,
+	target TEXT NOT NULL,
+	scope TEXT NOT NULL,
+	action TEXT NOT NULL,
+	source TEXT NOT NULL DEFAULT '',
+	rule_id TEXT NOT NULL DEFAULT '',
+	incident_id TEXT NOT NULL DEFAULT '',
+	reason TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	simulated INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'active',
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	revoked_at INTEGER,
+	external_url TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX security_decisions_status_expiry ON security_decisions (status, expires_at);
+CREATE INDEX security_decisions_target ON security_decisions (target);
+CREATE TABLE security_receipts (
+	id TEXT PRIMARY KEY,
+	decision_id TEXT NOT NULL,
+	enforcer TEXT NOT NULL,
+	status TEXT NOT NULL,
+	external_id TEXT NOT NULL DEFAULT '',
+	error TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL,
+	UNIQUE (decision_id, enforcer)
+);
+CREATE INDEX security_receipts_decision ON security_receipts (decision_id);
+CREATE TABLE security_allowlist (
+	id TEXT PRIMARY KEY,
+	cidr TEXT NOT NULL UNIQUE,
+	comment TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'operator',
+	created_at INTEGER NOT NULL
 );
 `,
 }

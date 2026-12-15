@@ -95,6 +95,7 @@ type MapNode struct {
 	Metrics     MapMetrics        `json:"metrics"`
 	HostMetrics *MapHostMetrics   `json:"host_metrics,omitempty"`
 	VPN         *MapVPN           `json:"vpn,omitempty"`
+	Threat      *MapThreat        `json:"threat,omitempty"`
 	Active      bool              `json:"active"`
 }
 
@@ -507,6 +508,15 @@ func BuildMap(ctx context.Context, st MapReader, r plugin.TimeRange) (MapRespons
 			}
 		}
 	}
+
+	// Threat verdicts: active security decisions, else generic annotations.
+	var decisions []plugin.SecurityDecision
+	if tr, ok := st.(ThreatReader); ok {
+		if decisions, err = tr.ActiveDecisions(ctx); err != nil {
+			return MapResponse{}, err
+		}
+	}
+	attachThreats(b.nodes, decisions)
 
 	out := MapResponse{Since: r.From, Until: r.To, Nodes: []MapNode{}, Edges: []MapEdge{}}
 	touched := map[string]bool{}

@@ -64,6 +64,7 @@ type Config struct {
 	Storage    Storage              `json:"storage"`
 	Auth       Auth                 `json:"auth"`
 	Connectors map[string]Connector `json:"connectors"`
+	Security   Security             `json:"security"`
 }
 
 // Server holds listener settings.
@@ -102,6 +103,48 @@ type TrustedProxy struct {
 	Sources []netip.Prefix `json:"sources"`
 }
 
+// Security defaults.
+const (
+	DefaultSecurityInterval      = 30 * time.Second
+	DefaultSecurityTTL           = time.Hour
+	DefaultMaxAutoBlocks         = 20
+	DefaultSecurityBreakerWindow = 10 * time.Minute
+)
+
+// MaxSecurityTTL is the longest decision lifetime.
+const MaxSecurityTTL = 30 * 24 * time.Hour
+
+// Security configures the optional Security domain. The detector runs only
+// when Enabled; the read-only API is served either way.
+type Security struct {
+	Enabled bool `json:"enabled"`
+	// Interval is how often the detector and the expiry sweep run.
+	Interval time.Duration `json:"interval"`
+	// DefaultTTL is the lifetime of a decision that names none.
+	DefaultTTL time.Duration `json:"default_ttl"`
+	// MaxAutoBlocks caps automatic enforcements per rule within
+	// BreakerWindow before the rule falls back to approve mode.
+	MaxAutoBlocks  int            `json:"max_auto_blocks_per_10m"`
+	BreakerWindow  time.Duration  `json:"breaker_window"`
+	ProtectedCIDRs []netip.Prefix `json:"protected_cidrs"`
+	Allowlist      []netip.Prefix `json:"allowlist"`
+	// Rules overrides built-in rule defaults, keyed by rule id. The detector
+	// applies an override when it first seeds a rule.
+	Rules map[string]SecurityRule `json:"rules"`
+}
+
+// SecurityRule overrides one built-in rule's settings. A zero field keeps the
+// built-in default.
+type SecurityRule struct {
+	Enabled    *bool         `json:"enabled,omitempty"`
+	Mode       string        `json:"mode,omitempty"`
+	Threshold  int           `json:"threshold,omitempty"`
+	Window     time.Duration `json:"window,omitempty"`
+	MinDomains int           `json:"min_domains,omitempty"`
+	TTL        time.Duration `json:"ttl,omitempty"`
+	Action     string        `json:"action,omitempty"`
+}
+
 // Connector is one opt-in connector. Secrets never leave this process.
 type Connector struct {
 	Enabled  bool              `json:"enabled"`
@@ -136,6 +179,24 @@ type rawConfig struct {
 		} `yaml:"bootstrap_tokens"`
 	} `yaml:"auth"`
 	Connectors map[string]map[string]any `yaml:"connectors"`
+	Security   struct {
+		Enabled       bool     `yaml:"enabled"`
+		Interval      string   `yaml:"interval"`
+		DefaultTTL    string   `yaml:"default_ttl"`
+		MaxAutoBlocks *int     `yaml:"max_auto_blocks_per_10m"`
+		BreakerWindow string   `yaml:"breaker_window"`
+		ProtectedCIDR []string `yaml:"protected_cidrs"`
+		Allowlist     []string `yaml:"allowlist"`
+		Rules         map[string]struct {
+			Enabled    *bool  `yaml:"enabled"`
+			Mode       string `yaml:"mode"`
+			Threshold  int    `yaml:"threshold"`
+			Window     string `yaml:"window"`
+			MinDomains int    `yaml:"min_domains"`
+			TTL        string `yaml:"ttl"`
+			Action     string `yaml:"action"`
+		} `yaml:"rules"`
+	} `yaml:"security"`
 }
 
 var quoted = regexp.MustCompile("`[^`]*`")
@@ -254,7 +315,87 @@ func (l Loader) Parse(b []byte) (*Config, error) {
 		}
 		c.Connectors[name] = conn
 	}
+	if err := parseSecurity(&raw, c); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+func positiveDuration(field, v string, def time.Duration) (time.Duration, error) {
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("config: %s must be a positive duration", field)
+	}
+	return d, nil
+}
+
+func parseSecurity(raw *rawConfig, c *Config) error {
+	r := raw.Security
+	sec := Security{Enabled: r.Enabled, MaxAutoBlocks: DefaultMaxAutoBlocks, Rules: map[string]SecurityRule{}}
+	var err error
+	if sec.Interval, err = positiveDuration("security.interval", r.Interval, DefaultSecurityInterval); err != nil {
+		return err
+	}
+	if sec.DefaultTTL, err = positiveDuration("security.default_ttl", r.DefaultTTL, DefaultSecurityTTL); err != nil {
+		return err
+	}
+	if sec.DefaultTTL > MaxSecurityTTL {
+		return errors.New("config: security.default_ttl must be at most 720h")
+	}
+	if sec.BreakerWindow, err = positiveDuration("security.breaker_window", r.BreakerWindow, DefaultSecurityBreakerWindow); err != nil {
+		return err
+	}
+	if r.MaxAutoBlocks != nil {
+		if *r.MaxAutoBlocks < 1 {
+			return errors.New("config: security.max_auto_blocks_per_10m must be at least 1")
+		}
+		sec.MaxAutoBlocks = *r.MaxAutoBlocks
+	}
+	for _, e := range []struct {
+		field string
+		in    []string
+		out   *[]netip.Prefix
+	}{{"security.protected_cidrs", r.ProtectedCIDR, &sec.ProtectedCIDRs}, {"security.allowlist", r.Allowlist, &sec.Allowlist}} {
+		for _, v := range e.in {
+			p, err := parsePrefix(strings.TrimSpace(v))
+			if err != nil {
+				return fmt.Errorf("config: %s: %q is not an address or CIDR", e.field, v)
+			}
+			*e.out = append(*e.out, p)
+		}
+	}
+	for id, rr := range r.Rules {
+		field := "security.rules." + id
+		o := SecurityRule{Enabled: rr.Enabled, Mode: rr.Mode, Threshold: rr.Threshold, MinDomains: rr.MinDomains, Action: rr.Action}
+		switch rr.Mode {
+		case "", "observe", "approve", "enforce":
+		default:
+			return fmt.Errorf("config: %s.mode must be observe, approve or enforce", field)
+		}
+		switch rr.Action {
+		case "", "block", "challenge":
+		default:
+			return fmt.Errorf("config: %s.action must be block or challenge", field)
+		}
+		if rr.Threshold < 0 || rr.MinDomains < 0 {
+			return fmt.Errorf("config: %s: threshold and min_domains must not be negative", field)
+		}
+		if o.Window, err = positiveDuration(field+".window", rr.Window, 0); err != nil {
+			return err
+		}
+		if o.TTL, err = positiveDuration(field+".ttl", rr.TTL, 0); err != nil {
+			return err
+		}
+		if o.TTL > MaxSecurityTTL {
+			return fmt.Errorf("config: %s.ttl must be at most 720h", field)
+		}
+		sec.Rules[id] = o
+	}
+	c.Security = sec
+	return nil
 }
 
 func parsePrefix(s string) (netip.Prefix, error) {

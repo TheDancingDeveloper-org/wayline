@@ -1,0 +1,433 @@
+package security
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/TheDancingDeveloper-org/wayline/internal/config"
+	"github.com/TheDancingDeveloper-org/wayline/internal/model"
+	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
+)
+
+// Built-in rule ids.
+const (
+	RuleMultiDomainScanner = "multi-domain-scanner"
+	RuleHTTP4xxSpray       = "http-4xx-spray"
+	RuleAuthBruteforce     = "auth-bruteforce"
+	RulePortScanBurst      = "port-scan-burst"
+)
+
+// probePaths are request paths that only a scanner asks for. A request path
+// matches when it equals one of them or starts with it, so "/.env" also
+// catches "/.env.local" and "/wp-admin" catches "/wp-admin/setup.php".
+var probePaths = []string{
+	"/.env", "/.git", "/wp-login.php", "/wp-admin", "/xmlrpc.php", "/actuator", "/phpmyadmin",
+	"/cgi-bin", "/boaform", "/hnap1", "/vendor/phpunit", "/.aws/credentials",
+}
+
+// authPathHints mark paths where a failed request is a failed login or token
+// check rather than an ordinary miss.
+var authPathHints = []string{
+	"login", "signin", "sign-in", "auth", "token", "session", "oauth", "password", "xmlrpc", "/api/",
+}
+
+const sampleLimit = 10
+
+// BuiltinRules returns the built-in rules with cfg's overrides applied. Every
+// rule defaults to observe mode: the detector records and never enforces.
+func BuiltinRules(cfg config.Security) []plugin.SecurityRule {
+	rules := []plugin.SecurityRule{
+		{ID: RuleMultiDomainScanner, Name: "Multi-domain scanner", Category: "scanner", Enabled: true, Mode: plugin.ModeObserve,
+			Description: "A client probes well-known sensitive paths (.env, .git, wp-login.php, ...) on two or more domains, or ten or more times on one.",
+			WindowSec:   300, Threshold: 10, MinDomains: 2, Action: plugin.ActionBlock, TTLSec: 3600},
+		{ID: RuleHTTP4xxSpray, Name: "HTTP 403/404 spray", Category: "scanner", Enabled: true, Mode: plugin.ModeObserve,
+			Description: "A client collects many 403/404 responses across many distinct paths (content discovery).",
+			WindowSec:   300, Threshold: 30, Action: plugin.ActionBlock, TTLSec: 3600},
+		{ID: RuleAuthBruteforce, Name: "Authentication brute force", Category: "bruteforce", Enabled: true, Mode: plugin.ModeObserve,
+			Description: "A client collects many 401/403/429 responses on login, auth or API paths.",
+			WindowSec:   300, Threshold: 20, Action: plugin.ActionBlock, TTLSec: 3600},
+		{ID: RulePortScanBurst, Name: "Port scan burst", Category: "portscan", Enabled: true, Mode: plugin.ModeObserve,
+			Description: "An external source probes many distinct destination ports in L3/L4 flows.",
+			WindowSec:   300, Threshold: 15, Action: plugin.ActionBlock, TTLSec: 3600},
+	}
+	for i := range rules {
+		o, ok := cfg.Rules[rules[i].ID]
+		if !ok {
+			continue
+		}
+		if o.Enabled != nil {
+			rules[i].Enabled = *o.Enabled
+		}
+		if o.Mode != "" {
+			rules[i].Mode = o.Mode
+		}
+		if o.Threshold > 0 {
+			rules[i].Threshold = o.Threshold
+		}
+		if o.MinDomains > 0 {
+			rules[i].MinDomains = o.MinDomains
+		}
+		if o.Window > 0 {
+			rules[i].WindowSec = int(o.Window.Seconds())
+		}
+		if o.TTL > 0 {
+			rules[i].TTLSec = int(o.TTL.Seconds())
+		}
+		if o.Action != "" {
+			rules[i].Action = o.Action
+		}
+	}
+	return rules
+}
+
+// Finding is one client a rule fired on.
+type Finding struct {
+	Target  string
+	Hits    int64
+	Domains []string
+	Paths   []string
+	First   time.Time
+	Last    time.Time
+	Summary string
+}
+
+type tally struct {
+	hits    int64
+	domains map[string]bool
+	paths   map[string]bool
+	ports   map[int]bool
+	first   time.Time
+	last    time.Time
+}
+
+func (t *tally) add(at time.Time) {
+	t.hits++
+	if t.first.IsZero() || at.Before(t.first) {
+		t.first = at
+	}
+	if at.After(t.last) {
+		t.last = at
+	}
+}
+
+type tallies map[string]*tally
+
+func (m tallies) get(ip string) *tally {
+	t := m[ip]
+	if t == nil {
+		t = &tally{domains: map[string]bool{}, paths: map[string]bool{}, ports: map[int]bool{}}
+		m[ip] = t
+	}
+	return t
+}
+
+func (t *tally) finding(ip, summary string) Finding {
+	f := Finding{Target: ip, Hits: t.hits, First: t.first, Last: t.last, Summary: summary}
+	for d := range t.domains {
+		f.Domains = append(f.Domains, d)
+	}
+	for p := range t.paths {
+		f.Paths = append(f.Paths, p)
+	}
+	slices.Sort(f.Domains)
+	slices.Sort(f.Paths)
+	if len(f.Paths) > sampleLimit {
+		f.Paths = f.Paths[:sampleLimit]
+	}
+	return f
+}
+
+func sortFindings(fs []Finding) []Finding {
+	slices.SortFunc(fs, func(a, b Finding) int {
+		return cmp.Or(cmp.Compare(b.Hits, a.Hits), strings.Compare(a.Target, b.Target))
+	})
+	return fs
+}
+
+// clientIP returns the event's client address when it is an external
+// address worth watching, canonicalized, else "". Backend-side events repeat
+// what the edge saw and carry the proxy's address, so they are skipped.
+func clientIP(e plugin.HttpEvent) string {
+	if e.Side == "backend" || !IsExternal(e.ClientIP) {
+		return ""
+	}
+	c, _, err := plugin.ParseTarget(e.ClientIP)
+	if err != nil {
+		return ""
+	}
+	return c
+}
+
+func inWindow(t, from, to time.Time) bool { return !t.Before(from) && !t.After(to) }
+
+func isProbe(path string) bool {
+	p := strings.ToLower(path)
+	return slices.ContainsFunc(probePaths, func(s string) bool { return strings.HasPrefix(p, s) })
+}
+
+func isAuthPath(path string) bool {
+	p := strings.ToLower(path) + "/"
+	return slices.ContainsFunc(authPathHints, func(s string) bool { return strings.Contains(p, s) })
+}
+
+// DetectScanners applies multi-domain-scanner to events in [from, to].
+func DetectScanners(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time.Time) []Finding {
+	m := tallies{}
+	for _, e := range events {
+		if !inWindow(e.Time, from, to) || !isProbe(e.Path) {
+			continue
+		}
+		ip := clientIP(e)
+		if ip == "" {
+			continue
+		}
+		t := m.get(ip)
+		t.add(e.Time)
+		t.domains[strings.ToLower(e.Host)] = true
+		t.paths[e.Path] = true
+	}
+	var out []Finding
+	for ip, t := range m {
+		if (r.MinDomains > 0 && len(t.domains) >= r.MinDomains) || t.hits >= int64(r.Threshold) {
+			out = append(out, t.finding(ip, fmt.Sprintf("%d probe requests for sensitive paths across %d domain(s)", t.hits, len(t.domains))))
+		}
+	}
+	return sortFindings(out)
+}
+
+// DetectSpray applies http-4xx-spray: Threshold 403/404 responses across at
+// least half as many distinct paths.
+func DetectSpray(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time.Time) []Finding {
+	m := tallies{}
+	for _, e := range events {
+		if !inWindow(e.Time, from, to) || (e.Status != 403 && e.Status != 404) {
+			continue
+		}
+		ip := clientIP(e)
+		if ip == "" {
+			continue
+		}
+		t := m.get(ip)
+		t.add(e.Time)
+		t.domains[strings.ToLower(e.Host)] = true
+		t.paths[e.Path] = true
+	}
+	minPaths := max(r.Threshold/2, 1)
+	var out []Finding
+	for ip, t := range m {
+		if t.hits >= int64(r.Threshold) && len(t.paths) >= minPaths {
+			out = append(out, t.finding(ip, fmt.Sprintf("%d 403/404 responses across %d distinct paths", t.hits, len(t.paths))))
+		}
+	}
+	return sortFindings(out)
+}
+
+// DetectBruteforce applies auth-bruteforce: Threshold 401/403/429 responses on
+// auth, login or API paths.
+func DetectBruteforce(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time.Time) []Finding {
+	m := tallies{}
+	for _, e := range events {
+		if !inWindow(e.Time, from, to) || (e.Status != 401 && e.Status != 403 && e.Status != 429) || !isAuthPath(e.Path) {
+			continue
+		}
+		ip := clientIP(e)
+		if ip == "" {
+			continue
+		}
+		t := m.get(ip)
+		t.add(e.Time)
+		t.domains[strings.ToLower(e.Host)] = true
+		t.paths[e.Path] = true
+	}
+	var out []Finding
+	for ip, t := range m {
+		if t.hits >= int64(r.Threshold) {
+			out = append(out, t.finding(ip, fmt.Sprintf("%d failed authentication-style responses (401/403/429)", t.hits)))
+		}
+	}
+	return sortFindings(out)
+}
+
+// DetectPortScans applies port-scan-burst: an external source reaching
+// Threshold distinct destination ports. Egress flows are skipped: their
+// source is ours.
+func DetectPortScans(r plugin.SecurityRule, flows []plugin.FlowEvent, from, to time.Time) []Finding {
+	m := tallies{}
+	for _, f := range flows {
+		if !inWindow(f.Time, from, to) || f.DstPort <= 0 || f.Direction == model.DirectionEgress || !IsExternal(f.SrcIP) || IsExternal(f.DstIP) {
+			continue
+		}
+		ip, _, err := plugin.ParseTarget(f.SrcIP)
+		if err != nil {
+			continue
+		}
+		t := m.get(ip)
+		t.add(f.Time)
+		t.ports[f.DstPort] = true
+	}
+	var out []Finding
+	for ip, t := range m {
+		if len(t.ports) >= r.Threshold {
+			f := t.finding(ip, fmt.Sprintf("%d distinct destination ports probed", len(t.ports)))
+			ports := make([]int, 0, len(t.ports))
+			for p := range t.ports {
+				ports = append(ports, p)
+			}
+			slices.Sort(ports)
+			for _, p := range ports[:min(len(ports), sampleLimit)] {
+				f.Paths = append(f.Paths, fmt.Sprintf("port %d", p))
+			}
+			f.Hits = int64(len(t.ports))
+			out = append(out, f)
+		}
+	}
+	return sortFindings(out)
+}
+
+func severityFor(rule string) string {
+	if rule == RuleAuthBruteforce {
+		return plugin.SeverityHigh
+	}
+	return plugin.SeverityMedium
+}
+
+// Detect runs one pass of the enabled built-in rules over recent events and
+// applies each rule's mode to what it finds. It returns the number of
+// findings.
+func (s *Service) Detect(ctx context.Context) (int, error) {
+	rules, err := s.store.ListSecurityRules(ctx)
+	if err != nil {
+		return 0, err
+	}
+	now := s.now()
+	var longest time.Duration
+	var needHTTP, needFlows bool
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		longest = max(longest, time.Duration(r.WindowSec)*time.Second)
+		if r.ID == RulePortScanBurst {
+			needFlows = true
+		} else {
+			needHTTP = true
+		}
+	}
+	if longest == 0 {
+		return 0, nil
+	}
+	rng := plugin.TimeRange{From: now.Add(-longest), To: now.Add(time.Second)}
+	var events []plugin.HttpEvent
+	var flows []plugin.FlowEvent
+	if needHTTP {
+		if events, err = s.store.QueryHTTP(ctx, plugin.HTTPQuery{TimeRange: rng, Limit: 10000}); err != nil {
+			return 0, err
+		}
+	}
+	if needFlows {
+		if flows, err = s.store.QueryFlows(ctx, plugin.FlowQuery{TimeRange: rng, Limit: 10000}); err != nil {
+			return 0, err
+		}
+	}
+	total := 0
+	for _, r := range rules {
+		if !r.Enabled || r.Threshold <= 0 || r.WindowSec <= 0 {
+			continue
+		}
+		from := now.Add(-time.Duration(r.WindowSec) * time.Second)
+		var fs []Finding
+		switch r.ID {
+		case RuleMultiDomainScanner:
+			fs = DetectScanners(r, events, from, now)
+		case RuleHTTP4xxSpray:
+			fs = DetectSpray(r, events, from, now)
+		case RuleAuthBruteforce:
+			fs = DetectBruteforce(r, events, from, now)
+		case RulePortScanBurst:
+			fs = DetectPortScans(r, flows, from, now)
+		default:
+			continue
+		}
+		for _, f := range fs {
+			if err := s.handleFinding(ctx, r, f); err != nil {
+				return total, err
+			}
+			total++
+		}
+	}
+	return total, nil
+}
+
+// handleFinding records the incident and applies the rule's mode: observe
+// and approve stop at the incident; enforce runs the safety gate and the
+// circuit breaker before creating a decision.
+func (s *Service) handleFinding(ctx context.Context, r plugin.SecurityRule, f Finding) error {
+	inc, _, err := s.store.UpsertIncident(ctx, plugin.SecurityIncident{
+		RuleID: r.ID, Category: r.Category, Severity: severityFor(r.ID), Source: plugin.SourceDetector,
+		Target: f.Target, Status: plugin.IncidentOpen, Summary: f.Summary, Domains: f.Domains, SamplePaths: f.Paths,
+		HitCount: f.Hits, FirstSeen: f.First, LastSeen: f.Last,
+	}, time.Duration(r.WindowSec)*time.Second)
+	if err != nil {
+		return err
+	}
+	if inc.Status == plugin.IncidentEnforced || inc.Status == plugin.IncidentApproved {
+		// Its decision has run out and the client is still at it: reopen.
+		d, err := s.store.GetDecision(ctx, inc.DecisionID)
+		if err != nil || d.Status != plugin.DecisionExpired {
+			return nil
+		}
+		if err := s.store.UpdateIncidentStatus(ctx, inc.ID, plugin.IncidentOpen, "", "previous decision expired; reopened"); err != nil {
+			return err
+		}
+		inc.Status = plugin.IncidentOpen
+	}
+	if inc.Status != plugin.IncidentOpen || r.Mode != plugin.ModeEnforce {
+		return nil
+	}
+	return s.autoEnforce(ctx, r, inc)
+}
+
+func (s *Service) autoEnforce(ctx context.Context, r plugin.SecurityRule, inc plugin.SecurityIncident) error {
+	hold := func(note string) error {
+		return s.store.UpdateIncidentStatus(ctx, inc.ID, plugin.IncidentOpen, "", note)
+	}
+	if err := s.gate.Check(ctx, inc.Target, true); err != nil {
+		var ref *Refusal
+		if asRefusal(err, &ref) {
+			return hold("not enforced: " + ref.Reason)
+		}
+		return err
+	}
+	if d, ok, err := s.activeDecision(ctx, inc.Target, r.Action); err != nil {
+		return err
+	} else if ok {
+		return s.store.UpdateIncidentStatus(ctx, inc.ID, plugin.IncidentEnforced, d.ID, "")
+	}
+	now := s.now()
+	if !s.breaker.Allow(r.ID, now) {
+		r.Mode = plugin.ModeApprove
+		if err := s.store.UpdateSecurityRule(ctx, r); err != nil {
+			return err
+		}
+		detail := fmt.Sprintf("rule %s reached %d automatic enforcements in %s; demoted to approve mode",
+			r.ID, s.breaker.MaxAutoBlocks, s.breaker.Window)
+		s.log.Warn("security circuit breaker tripped", "rule", r.ID)
+		if err := s.store.RecordAnomaly(ctx, plugin.Anomaly{Kind: "security_breaker_tripped", Subject: r.ID,
+			Detail: detail, Severity: plugin.SeverityHigh, DetectedAt: now}); err != nil {
+			s.log.Warn("record breaker anomaly failed", "err", err)
+		}
+		return hold("not enforced: circuit breaker tripped; the rule now needs approval")
+	}
+	d, err := s.createDecision(ctx, decisionSpec{
+		Target: inc.Target, Action: r.Action, TTL: time.Duration(r.TTLSec) * time.Second, Source: plugin.SourceDetector,
+		RuleID: r.ID, IncidentID: inc.ID, Reason: inc.Summary, Category: inc.Category,
+	})
+	if err != nil {
+		return err
+	}
+	return s.store.UpdateIncidentStatus(ctx, inc.ID, plugin.IncidentEnforced, d.ID, "")
+}

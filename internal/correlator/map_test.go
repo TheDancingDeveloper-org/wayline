@@ -2,7 +2,9 @@ package correlator_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,4 +255,73 @@ func TestBuildMapHTTPTraceEdgesHostMetricsAndVPN(t *testing.T) {
 func tierIdx(t correlator.MapTier) int {
 	return slices.Index([]correlator.MapTier{correlator.TierInternet, correlator.TierDomain, correlator.TierEdge,
 		correlator.TierHost, correlator.TierWorkload}, t)
+}
+
+func TestBuildMapThreatFromDecisionsAndAnnotations(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	put(t, st, plugin.Topology{Entities: []plugin.Entity{
+		ent("ip:203.0.113.9", "ip", "203.0.113.9", "x", nil),
+		ent("ip:198.51.100.7", "ip", "198.51.100.7", "x", nil),
+		ent("dev:lan", "device", "lan", "opnsense", map[string]string{"ip": "192.168.1.4"}),
+		ent("ip:192.0.2.5", "ip", "192.0.2.5", "x", map[string]string{
+			"annotation.threat_status": "flagged", "annotation.threat_category": "botnet", "annotation.threat_source": "intel-a",
+			"annotation.threat_url": "https://intel.example/192.0.2.5", "annotation.threat_expires_at": "2026-03-10T14:00:00Z"}),
+		ent("ip:192.0.2.6", "ip", "192.0.2.6", "x", map[string]string{
+			"annotation.feedx_status": "banned", "annotation.feedx_category": "scanner", "annotation.feedx_url": "javascript:alert(1)"}),
+		// A *_status label that is not a threat verdict is ignored.
+		ent("ip:192.0.2.7", "ip", "192.0.2.7", "x", map[string]string{"annotation.vpn_tunnel_status": "down", "annotation.tunnel_status": "up"}),
+		ent("ip:192.0.2.8", "ip", "192.0.2.8", "x", nil),
+	}})
+	exp := now.Add(time.Hour)
+	for _, d := range []plugin.SecurityDecision{
+		{ID: "d1", Target: "203.0.113.9", Scope: "ip", Action: plugin.ActionWatch, Source: "intel-b", Status: plugin.DecisionActive, CreatedAt: now, ExpiresAt: exp},
+		{ID: "d2", Target: "203.0.113.0/24", Scope: "cidr", Action: plugin.ActionBlock, Source: plugin.SourceOperator, Category: "abuse", Simulated: true,
+			Status: plugin.DecisionActive, CreatedAt: now, ExpiresAt: exp, ExternalURL: "https://ticket.example/1"},
+		{ID: "d3", Target: "198.51.100.7", Scope: "ip", Action: plugin.ActionChallenge, Source: "intel-b", Status: plugin.DecisionActive, CreatedAt: now, ExpiresAt: exp},
+		// Expired and revoked decisions never show.
+		{ID: "d4", Target: "192.0.2.8", Scope: "ip", Action: plugin.ActionBlock, Source: "x", Status: plugin.DecisionActive, CreatedAt: now.Add(-2 * time.Hour), ExpiresAt: now.Add(-time.Hour)},
+		{ID: "d5", Target: "192.0.2.8", Scope: "ip", Action: plugin.ActionBlock, Source: "x", Status: plugin.DecisionRevoked, CreatedAt: now, ExpiresAt: exp},
+		// A decision over a private address does not leak onto unrelated nodes.
+		{ID: "d6", Target: "192.168.9.9", Scope: "ip", Action: plugin.ActionBlock, Source: "x", Status: plugin.DecisionActive, CreatedAt: now, ExpiresAt: exp},
+	} {
+		if err := st.PutDecision(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := correlator.BuildMap(ctx, st, mapRange())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := node(t, m, "ip:203.0.113.9")
+	if a.Threat == nil || a.Threat.Status != "blocked" || a.Threat.Action != plugin.ActionBlock || a.Threat.Source != plugin.SourceOperator ||
+		!a.Threat.Simulated || a.Threat.Category != "abuse" || a.Threat.URL != "https://ticket.example/1" || a.Threat.ExpiresAt == nil {
+		t.Fatalf("strongest decision should win: %+v", a.Threat)
+	}
+	if c := node(t, m, "ip:198.51.100.7"); c.Threat == nil || c.Threat.Status != "challenged" || c.Threat.Simulated {
+		t.Fatalf("challenge: %+v", c.Threat)
+	}
+	if n := node(t, m, "dev:lan"); n.Threat != nil {
+		t.Fatalf("lan node: %+v", n.Threat)
+	}
+	l := node(t, m, "ip:192.0.2.5")
+	if l.Threat == nil || l.Threat.Status != "flagged" || l.Threat.Source != "intel-a" || l.Threat.Category != "botnet" || l.Threat.ExpiresAt == nil ||
+		l.Threat.URL != "https://intel.example/192.0.2.5" {
+		t.Fatalf("threat_* annotations: %+v", l.Threat)
+	}
+	g := node(t, m, "ip:192.0.2.6")
+	if g.Threat == nil || g.Threat.Status != "banned" || g.Threat.Source != "feedx" || g.Threat.Category != "scanner" || g.Threat.URL != "" {
+		t.Fatalf("*_status annotation: %+v", g.Threat)
+	}
+	if n := node(t, m, "ip:192.0.2.7"); n.Threat != nil {
+		t.Fatalf("non-threat status label: %+v", n.Threat)
+	}
+	if n := node(t, m, "ip:192.0.2.8"); n.Threat != nil {
+		t.Fatalf("expired/revoked decision showed: %+v", n.Threat)
+	}
+	// The JSON omits threat on a clean node.
+	b, _ := json.Marshal(node(t, m, "dev:lan"))
+	if strings.Contains(string(b), `"threat"`) {
+		t.Fatalf("clean node has threat key: %s", b)
+	}
 }
