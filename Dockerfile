@@ -8,11 +8,8 @@
 # The web and Go stages always run on the build host's own architecture
 # (BUILDPLATFORM) and cross-compile, so arm64 images need no emulation.
 
-ARG GO_VERSION=1.26
-ARG NODE_VERSION=22
-
 # ---- web-build: React UI -> internal/web/dist ------------------------------
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS web-build
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web-build
 RUN corepack enable && corepack prepare pnpm@10 --activate
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
@@ -23,7 +20,7 @@ COPY web/ ./
 RUN pnpm build
 
 # ---- go-base: module download shared by both binaries ----------------------
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS go-base
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-base
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
