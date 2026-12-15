@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	extIP   = "45.125.247.108"
+	extIP   = "198.51.100.108"
 	boundIP = "192.0.2.10"
 )
 
@@ -86,7 +86,7 @@ func TestFlowsCarryPTRButNotOverDiscoveredNames(t *testing.T) {
 	}
 	poll(t, h, "/api/v1/flows?since=2h", &out, func() bool { return len(out.Flows) == 1 && out.Flows[0].SrcHost != "" })
 	f := out.Flows[0]
-	if f.SrcHost != "host-45-125-247-108.example" || f.SrcIP != extIP {
+	if f.SrcHost != "host-198-51-100-108.example" || f.SrcIP != extIP {
 		t.Fatalf("flow = %+v", f)
 	}
 	if f.DstHost != "" {
@@ -129,7 +129,7 @@ func TestSecurityPTRTargets(t *testing.T) {
 	for _, i := range out.Incidents {
 		switch i.Target {
 		case extIP:
-			if i.TargetHost != "host-45-125-247-108.example" {
+			if i.TargetHost != "host-198-51-100-108.example" {
 				t.Fatalf("incident %+v", i)
 			}
 		default:
@@ -164,7 +164,7 @@ func TestOverviewAndMapPTR(t *testing.T) {
 		return false
 	})
 	for _, tk := range ov.TopTalkers {
-		if tk.IP == extIP && (tk.Hostname != "host-45-125-247-108.example" || tk.Name != "") {
+		if tk.IP == extIP && (tk.Hostname != "host-198-51-100-108.example" || tk.Name != "") {
 			t.Fatalf("talker %+v", tk)
 		}
 	}
@@ -196,7 +196,7 @@ func TestOverviewAndMapPTR(t *testing.T) {
 	})
 	var named bool
 	for _, n := range m.Nodes {
-		named = named || n.Hostname == "host-45-125-247-108.example"
+		named = named || n.Hostname == "host-198-51-100-108.example"
 		if n.Hostname != "" && (n.Kind != "address" || len(n.IPs) != 1) {
 			t.Fatalf("hostname on a non-address node: %+v", n)
 		}
