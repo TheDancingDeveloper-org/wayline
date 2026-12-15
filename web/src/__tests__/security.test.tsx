@@ -7,6 +7,7 @@ import { api, ApiError } from "../api";
 import { safeHttpUrl } from "../components/EntityAnnotations";
 import { decisionFor, targetCovers, ttlLeft } from "../components/Threat";
 import { resetSecurityMock } from "../mock/security";
+import { bySeverityThenRecent } from "../components/Impact";
 import { Security } from "../pages/Security";
 
 const at = (ui: React.ReactElement, path = "/security") => render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>);
@@ -20,6 +21,7 @@ beforeEach(() => {
   resetSecurityMock();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -56,6 +58,7 @@ describe("posture", () => {
     expect(banner).toHaveTextContent("observe mode");
     // Operators can still record decisions and act on incidents.
     expect((await screen.findAllByRole("button", { name: /Block .* for 1h/ })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByRole("button", { name: /Block .* permanently/ })).length).toBeGreaterThan(0);
     await tab("Rules & Enforcers");
     expect(await screen.findByText("No enforcers registered")).toBeInTheDocument();
     expect(screen.getByText(/optional external plugins/)).toBeInTheDocument();
@@ -81,6 +84,65 @@ describe("incidents", () => {
     expect(row).toHaveTextContent("wayline-detector");
     expect(row).toHaveTextContent("scanner");
     expect(screen.getAllByTestId("incident-row")).toHaveLength(2); // open only
+  });
+
+  it("shows impacted domains and hosts on every incident row without opening the drawer", async () => {
+    at(<Security />);
+    const multi = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
+    const domains = within(multi).getByRole("group", { name: "Domains" });
+    expect(domains).toHaveTextContent("app.example.test");
+    expect(domains).toHaveTextContent("blog.example.test");
+    expect(domains).toHaveTextContent("api.example.test");
+    expect(within(domains).getByRole("link", { name: "app.example.test" })).toHaveAttribute("href", "/domains?host=app.example.test");
+    const hosts = within(multi).getByRole("group", { name: "Hosts / Edges" });
+    expect(hosts).toHaveTextContent("edge-01");
+    expect(hosts).toHaveTextContent("app-01");
+    const single = rowFor("incident-row", "203.0.113.200");
+    expect(within(single).getByRole("group", { name: "Hosts / Edges" })).toHaveTextContent("app-01");
+    expect(screen.queryByTestId("incident-drawer")).toBeNull();
+  });
+
+  it("flags multi-domain incidents and sorts them above single-domain ones", async () => {
+    at(<Security />);
+    const rows = await screen.findAllByTestId("incident-row");
+    expect(rows[0]).toHaveTextContent("198.51.100.23");
+    expect(within(rows[0]!).getByTestId("multi-domain-badge")).toHaveTextContent("Multi-domain (3)");
+    expect(rows[0]).toHaveTextContent("critical");
+    expect(rows[1]).toHaveTextContent("203.0.113.200");
+    expect(rows[1]).toHaveTextContent("medium");
+    expect(within(rows[1]!).queryByTestId("multi-domain-badge")).toBeNull();
+    // Severity beats recency: the older critical incident outranks the newer medium one.
+    expect(Date.parse((await api.security.incidents()).incidents.find((i) => i.id === "inc-2")!.last_seen)).toBeLessThan(Date.now());
+  });
+
+  it("orders by severity, then last seen", () => {
+    const mk = (id: string, severity: "low" | "medium" | "high" | "critical", last: string) => ({ id, severity, last_seen: last }) as never;
+    const list = [mk("a", "low", "2026-01-03T00:00:00Z"), mk("b", "high", "2026-01-01T00:00:00Z"), mk("c", "high", "2026-01-02T00:00:00Z"), mk("d", "critical", "2025-12-01T00:00:00Z"), mk("e", "medium", "2026-01-04T00:00:00Z")];
+    expect([...list].sort(bySeverityThenRecent).map((i: { id: string }) => i.id)).toEqual(["d", "c", "b", "e", "a"]);
+  });
+
+  it("summarises impact above the incident list", async () => {
+    at(<Security />);
+    const strip = await screen.findByTestId("impact-summary");
+    expect(strip).toHaveTextContent("Critical / High1");
+    expect(strip).toHaveTextContent("Multi-domain1");
+    expect(strip).toHaveTextContent("Impacted domains3");
+    expect(strip).toHaveTextContent("Impacted hosts2");
+    expect(strip).toHaveTextContent("Auto-unblock: Off (manual revoke)");
+  });
+
+  it("caps the chips at four and keeps the rest in a +N more tooltip", async () => {
+    const real = api.security.incidents;
+    const domains = ["a", "b", "c", "d", "e", "f"].map((x) => `${x}.example.test`);
+    vi.spyOn(api.security, "incidents").mockImplementation(async (o) => {
+      const r = await real(o);
+      return { incidents: r.incidents.map((i) => (i.id === "inc-1" ? { ...i, domains } : i)) };
+    });
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
+    const more = within(row).getByText("+2 more");
+    expect(more).toHaveAttribute("title", domains.join(", "));
+    expect(within(row).queryByText("e.example.test")).toBeNull();
   });
 
   it("filters by status and search", async () => {
@@ -111,6 +173,19 @@ describe("incidents", () => {
     expect(incidents.map((i) => i.target)).toContain("198.51.100.23");
   });
 
+  it("blocks permanently with one click: ttl 0, no expiry, impact carried over", async () => {
+    const create = vi.spyOn(api.security, "createDecision");
+    at(<Security />);
+    await userEvent.click(await screen.findByRole("button", { name: "Block 198.51.100.23 permanently" }));
+    await waitFor(() => expect(screen.getAllByTestId("incident-row")).toHaveLength(1));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ target: "198.51.100.23", ttl_sec: 0 }));
+    const { decisions } = await api.security.decisions({ status: "active" });
+    const d = decisions.find((x) => x.target === "198.51.100.23")!;
+    expect(d.expires_at).toBeUndefined();
+    expect(d.domains).toEqual(["app.example.test", "blog.example.test", "api.example.test"]);
+    expect(d.hosts).toEqual(["edge-01", "app-01"]);
+  });
+
   it("dismisses and allowlists incidents", async () => {
     at(<Security />);
     const row = await waitFor(() => rowFor("incident-row", "203.0.113.200"));
@@ -135,6 +210,10 @@ describe("incidents", () => {
     expect(within(drawer).getByRole("link", { name: "app.example.test" })).toHaveAttribute("href", "/domains?host=app.example.test");
     expect(within(drawer).getByRole("link", { name: /View flows for 198.51.100.23/ })).toHaveAttribute("href", "/flows?ip=198.51.100.23");
     expect(within(drawer).getByRole("button", { name: "Block 198.51.100.23 for 24h" })).toBeInTheDocument();
+    expect(within(drawer).getByTestId("multi-domain-badge")).toHaveTextContent("Multi-domain (3)");
+    expect(within(drawer).getByRole("region", { name: "Affected hosts" })).toHaveTextContent("edge-01");
+    expect(within(drawer).getByRole("region", { name: "Affected hosts" })).toHaveTextContent("app-01");
+    expect(within(drawer).getByRole("link", { name: "api.example.test" })).toBeInTheDocument();
   });
 });
 
@@ -147,7 +226,7 @@ describe("decisions", () => {
 
   it("lists the unified blocklist with sources, countdown and receipt pills", async () => {
     await open();
-    expect(screen.getAllByTestId("decision-row")).toHaveLength(3); // active only
+    expect(screen.getAllByTestId("decision-row")).toHaveLength(4); // active only
     const manual = rowFor("decision-row", "203.0.113.150");
     expect(manual).toHaveTextContent("operator");
     expect(manual).toHaveTextContent(/\d+m left/);
@@ -160,10 +239,29 @@ describe("decisions", () => {
     expect(within(sim).getByTestId("receipt-pill")).toHaveTextContent("edge-waf: dry_run");
   });
 
+  it("shows impacted domains and hosts on decision rows", async () => {
+    await open();
+    const manual = rowFor("decision-row", "203.0.113.150");
+    expect(within(manual).getByRole("group", { name: "Domains" })).toHaveTextContent("app.example.test");
+    expect(within(manual).getByRole("group", { name: "Hosts / Edges" })).toHaveTextContent("app-01");
+    const perm = rowFor("decision-row", "203.0.113.61");
+    expect(perm).toHaveTextContent("Multi-domain (3)");
+    expect(perm).toHaveTextContent("edge-01");
+  });
+
+  it("marks a decision without an expiry as permanent, never invalid or expired", async () => {
+    await open();
+    const perm = rowFor("decision-row", "203.0.113.61");
+    expect(within(perm).getByTestId("permanent-badge")).toHaveTextContent("Permanent · manual revoke");
+    expect(perm).not.toHaveTextContent(/Invalid Date|expired/i);
+    expect(within(perm).getByRole("button", { name: "Revoke 203.0.113.61" })).toBeInTheDocument();
+    expect(within(rowFor("decision-row", "203.0.113.150")).queryByTestId("permanent-badge")).toBeNull();
+  });
+
   it("toggles to all decisions including expired ones", async () => {
     await open();
     await userEvent.click(screen.getByRole("button", { name: "All" }));
-    expect(screen.getAllByTestId("decision-row")).toHaveLength(4);
+    expect(screen.getAllByTestId("decision-row")).toHaveLength(5);
     expect(rowFor("decision-row", "203.0.113.9")).toHaveTextContent("expired");
   });
 
@@ -178,10 +276,34 @@ describe("decisions", () => {
   it("revokes a decision", async () => {
     await open();
     await userEvent.click(screen.getByRole("button", { name: "Revoke 203.0.113.150" }));
-    await waitFor(() => expect(screen.getAllByTestId("decision-row")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByTestId("decision-row")).toHaveLength(3));
     const { decisions } = await api.security.decisions({ status: "revoked" });
     expect(decisions.map((d) => d.target)).toEqual(["203.0.113.150"]);
     expect(decisions[0]!.receipts[0]!.status).toBe("revoked");
+  });
+
+  it("defaults the manual block to Permanent and sends ttl_sec 0", async () => {
+    const create = vi.spyOn(api.security, "createDecision");
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Block IP \/ CIDR/ }));
+    const duration = await screen.findByLabelText("Duration");
+    expect(duration).toHaveValue("0");
+    expect(within(duration).getByRole("option", { name: "Permanent (no auto-unblock)" })).toBeInTheDocument();
+    expect(within(duration).getByRole("option", { name: "24h" })).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Target IP or CIDR"), "203.0.113.200");
+    await userEvent.click(screen.getByRole("button", { name: "Create decision" }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ target: "203.0.113.200", ttl_sec: 0 })));
+    await waitFor(() => expect(within(rowFor("decision-row", "203.0.113.200")).getByTestId("permanent-badge")).toBeInTheDocument());
+  });
+
+  it("still creates timed decisions from the dialog", async () => {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Block IP \/ CIDR/ }));
+    await userEvent.selectOptions(await screen.findByLabelText("Duration"), "24h");
+    await userEvent.type(screen.getByLabelText("Target IP or CIDR"), "203.0.113.201");
+    await userEvent.click(screen.getByRole("button", { name: "Create decision" }));
+    await waitFor(() => expect(rowFor("decision-row", "203.0.113.201")).toHaveTextContent(/23h|1d/));
+    expect(within(rowFor("decision-row", "203.0.113.201")).queryByTestId("permanent-badge")).toBeNull();
   });
 
   it("blocks a manual IP through the dialog", async () => {
@@ -233,6 +355,21 @@ describe("rules & enforcers", () => {
     const { rules } = await api.security.rules();
     expect(rules.find((r) => r.id === "auth-burst")?.mode).toBe("enforce");
     expect(rules.find((r) => r.id === "error-storm")?.enabled).toBe(true);
+  });
+
+  it("shows Permanent for a rule with ttl 0 and lets the duration change", async () => {
+    at(<Security />);
+    await tab("Rules & Enforcers");
+    const storm = await waitFor(() => rowFor("rule-row", "5xx storm"));
+    expect(storm).toHaveTextContent("Permanent");
+    expect(within(storm).getByRole("combobox", { name: "Duration for 5xx storm" })).toHaveValue("0");
+    const scan = rowFor("rule-row", "Multi-domain scanner");
+    expect(scan).toHaveTextContent("60m");
+    const select = within(scan).getByLabelText("Duration for Multi-domain scanner");
+    expect(within(select).getByRole("option", { name: "Permanent (no auto-unblock)" })).toBeInTheDocument();
+    await userEvent.selectOptions(select, "Permanent (no auto-unblock)");
+    await waitFor(() => expect(rowFor("rule-row", "Multi-domain scanner")).toHaveTextContent("Permanent"));
+    expect((await api.security.rules()).rules.find((r) => r.id === "multi-domain-scan")?.ttl_sec).toBe(0);
   });
 
   it("lists registered enforcers", async () => {
@@ -303,5 +440,8 @@ describe("helpers", () => {
   it("never hardcodes a vendor name in the UI", () => {
     // The sources shown come from the data; the fixtures use generic names.
     expect(JSON.stringify(NAV).toLowerCase()).not.toMatch(/crowdsec|fail2ban/);
+    const src = import.meta.glob(["../**/*.{ts,tsx}", "!../__tests__/**"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    expect(Object.keys(src).length).toBeGreaterThan(10);
+    for (const [file, text] of Object.entries(src)) expect([file, text.toLowerCase()].join(":")).not.toMatch(/crowdsec|fail2ban/);
   });
 });

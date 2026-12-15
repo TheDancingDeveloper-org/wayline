@@ -8,6 +8,7 @@ import { declaredChain } from "../pages/Domains";
 import { Domains } from "../pages/Domains";
 import { Flows } from "../pages/Flows";
 import { HostCard, Hosts, safeHttpUrl } from "../pages/Hosts";
+import { SparkChart } from "../components/SparkChart";
 import { Overview } from "../pages/Overview";
 import { Plugins } from "../pages/Plugins";
 import { entities as topo } from "../mock/fixtures";
@@ -23,6 +24,7 @@ beforeEach(() => {
   resetSecurityMock();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -65,12 +67,128 @@ describe("Overview", () => {
     expect(await screen.findByText("Flow traffic")).toBeInTheDocument();
     expect(screen.getByText("HTTP requests")).toBeInTheDocument();
     expect(screen.getByText(/Netdata on 2 of 3/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "app.example.test" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "app.example.test" }).length).toBeGreaterThan(0);
     expect(screen.getByText(/CNAME target tunnel no longer exists/)).toBeInTheDocument(); // anomaly
     expect(screen.getByText(/req\/s/)).toBeInTheDocument();
     const before = screen.getByText(/flows · avg/).textContent;
     await userEvent.click(screen.getByRole("tab", { name: "7d" }));
     await waitFor(() => expect(screen.getByText(/flows · avg/).textContent).not.toBe(before));
+  });
+
+  it("renders the four KPI cards with their detail", async () => {
+    at(<Overview />);
+    const strip = await screen.findByTestId("kpi-strip");
+    expect(within(strip).getByText("Flow traffic")).toBeInTheDocument();
+    expect(strip).toHaveTextContent(/In .* \/ Out /);
+    expect(within(strip).getByText("HTTP requests")).toBeInTheDocument();
+    expect(strip).toHaveTextContent(/avg latency 87 ms/);
+    expect(strip).toHaveTextContent(/5xx \(/);
+    expect(within(strip).getByText("Estate coverage")).toBeInTheDocument();
+    expect(strip).toHaveTextContent(/entities/);
+    expect(within(strip).getByText("Security posture")).toBeInTheDocument();
+    expect(strip).toHaveTextContent("1 High/Critical");
+    expect(within(strip).getByRole("link", { name: "Open Security" })).toHaveAttribute("href", "/security");
+  });
+
+  it("draws throughput and HTTP trend charts from the series", async () => {
+    const { container } = at(<Overview />);
+    const charts = await screen.findAllByTestId("spark-chart");
+    expect(charts).toHaveLength(2);
+    expect(within(charts[0]!).getByRole("img", { name: /throughput over time/ })).toBeInTheDocument();
+    expect(charts[0]!.querySelector('[data-series="Ingress"]')).not.toBeNull();
+    expect(charts[0]!.querySelector('[data-series="Egress"]')).not.toBeNull();
+    expect(charts[1]!.querySelector('[data-series="Requests"]')).not.toBeNull();
+    expect(charts[1]!.querySelector('[data-series="5xx errors"]')).not.toBeNull();
+    // Themed with appkit tokens only.
+    expect(charts[0]!.innerHTML).toContain("var(--ch-primary)");
+    expect(charts[0]!.innerHTML).toContain("var(--ch-accent-cyan)");
+    expect(charts[1]!.innerHTML).toContain("var(--ch-danger)");
+    expect(container.querySelector(".app-scroll")).not.toBeNull(); // inside PageContainer
+  });
+
+  it("shows the direction split and the HTTP status breakdown", async () => {
+    at(<Overview />);
+    const dir = await screen.findByTestId("direction-split");
+    for (const l of ["Ingress", "Egress", "East-West"]) expect(dir).toHaveTextContent(l);
+    expect(dir).toHaveTextContent(/%/);
+    const http = screen.getByTestId("http-status");
+    for (const l of ["2xx", "3xx", "4xx", "5xx"]) expect(http).toHaveTextContent(l);
+  });
+
+  it("lists top talkers linking to /flows, and top domains with a status bar", async () => {
+    at(<Overview />);
+    const talkers = await screen.findAllByTestId("talker-row");
+    expect(talkers.length).toBeGreaterThan(0);
+    expect(talkers[0]).toHaveTextContent("living-room-tv");
+    expect(talkers[0]).toHaveTextContent("egress");
+    expect(within(talkers[0]!).getByRole("link", { name: "living-room-tv" })).toHaveAttribute("href", "/flows?ip=192.0.2.88");
+    expect(talkers.some((r) => r.textContent?.includes("east-west"))).toBe(true);
+    expect(screen.getByRole("link", { name: "All flows" })).toHaveAttribute("href", "/flows");
+    const rows = screen.getAllByTestId("domain-health-row");
+    expect(rows[0]).toHaveTextContent("app.example.test");
+    expect(within(rows[0]!).getByTestId("segment-bar")).toBeInTheDocument();
+    expect(within(rows[0]!).getByRole("link", { name: "app.example.test" })).toHaveAttribute("href", "/domains?host=app.example.test");
+  });
+
+  it("shows fleet health and discovered sources", async () => {
+    at(<Overview />);
+    const fleet = await screen.findAllByTestId("fleet-host");
+    expect(fleet).toHaveLength(3);
+    const nas = fleet.find((r) => r.textContent?.includes("nas-01"))!;
+    expect(nas).toHaveTextContent("/proc");
+    expect(nas).toHaveTextContent(/CPU/);
+    expect(fleet.find((r) => r.textContent?.includes("edge-01"))).toHaveTextContent("Netdata");
+    const src = screen.getByTestId("discovery-sources");
+    expect(src).toHaveTextContent("cloudflare");
+    expect(src).toHaveTextContent("tailscale");
+    expect(src).toHaveTextContent("opnsense");
+  });
+
+  it("lists open incidents by severity with impacted domains and hosts, then anomalies", async () => {
+    at(<Overview />);
+    const rows = await screen.findAllByTestId("overview-incident");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("198.51.100.23");
+    expect(rows[0]).toHaveTextContent("critical");
+    expect(rows[0]).toHaveTextContent("Multi-domain (3)");
+    expect(within(rows[0]!).getByRole("group", { name: "Hosts / Edges" })).toHaveTextContent("edge-01");
+    expect(within(rows[0]!).getByRole("group", { name: "Domains" })).toHaveTextContent("blog.example.test");
+    expect(rows[1]).toHaveTextContent("203.0.113.200");
+    expect(screen.getByTestId("anomalies")).toHaveTextContent("old.example.test");
+  });
+
+  it("degrades to empty states when the deep fields are missing", async () => {
+    const { api } = await import("../api");
+    const real = api.overview;
+    vi.spyOn(api, "overview").mockImplementation(async (r) => {
+      const o = await real(r);
+      delete o.series;
+      delete o.direction_totals;
+      delete o.http_status;
+      delete o.top_talkers;
+      delete o.entity_counts;
+      return o;
+    });
+    at(<Overview />);
+    expect(await screen.findByText("No flows in this range.")).toBeInTheDocument();
+    expect(screen.getAllByText("No data in this range")).toHaveLength(2);
+    expect(screen.getByText("No entities discovered yet.")).toBeInTheDocument();
+  });
+});
+
+describe("SparkChart", () => {
+  it("handles empty, single-point and flat series", () => {
+    const { rerender } = render(<SparkChart title="t" series={[{ label: "a", color: "primary", values: [] }]} />);
+    expect(screen.getByTestId("spark-chart")).toHaveTextContent("No data in this range");
+    rerender(<SparkChart title="t" series={[{ label: "a", color: "primary", values: [0, 0, 0] }]} />);
+    expect(screen.getByTestId("spark-chart")).toHaveTextContent("No data in this range");
+    rerender(<SparkChart title="t" series={[{ label: "a", color: "primary", values: [5] }]} />);
+    const svg = screen.getByRole("img", { name: "t" });
+    expect(svg.querySelector("circle")).not.toBeNull();
+    expect(svg.innerHTML).not.toContain("NaN");
+    rerender(<SparkChart title="t" labels={["x", "y"]} format={(n) => `${n}!`} series={[{ label: "a", color: "danger", values: [1, 4] }]} />);
+    expect(screen.getByTestId("spark-chart").innerHTML).toContain("a: 4!");
+    expect(screen.getByTestId("spark-chart")).toHaveTextContent("peak 4!");
   });
 });
 
@@ -273,15 +391,16 @@ describe("security overlays", () => {
   it("Overview notes observe-only when no enforcer is registered", async () => {
     resetSecurityMock({ enforcers: [] });
     at(<Overview />);
-    expect(await screen.findByText(/Observe-only/)).toBeInTheDocument();
+    expect(await screen.findByText(/none \(observe-only\)/)).toBeInTheDocument();
   });
 
   it("Overview still renders when the security API is unavailable", async () => {
     const { api } = await import("../api");
     vi.spyOn(api.security, "overview").mockRejectedValue(new Error("503"));
     at(<Overview />);
-    expect(await screen.findByText("Top domains")).toBeInTheDocument();
+    expect(await screen.findByText("Top domains health")).toBeInTheDocument();
     expect(screen.queryByLabelText("Security posture")).toBeNull();
+    expect(screen.getByText("Security API unavailable")).toBeInTheDocument();
   });
 
   it("Flows badges flagged addresses and filters to flagged only", async () => {
