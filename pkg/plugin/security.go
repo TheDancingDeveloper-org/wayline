@@ -123,12 +123,14 @@ type ExternalSecurityRule struct {
 
 // SecurityIncident is something suspicious a rule or a plugin noticed.
 type SecurityIncident struct {
-	ID          string    `json:"id"`
-	RuleID      string    `json:"rule_id"`
-	Category    string    `json:"category"`
-	Severity    string    `json:"severity"`
-	Source      string    `json:"source"`
-	Target      string    `json:"target"`
+	ID       string `json:"id"`
+	RuleID   string `json:"rule_id"`
+	Category string `json:"category"`
+	Severity string `json:"severity"`
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	// TargetHost is a reverse-DNS name for a single-address target, added when served.
+	TargetHost  string    `json:"target_host,omitempty"`
 	Status      string    `json:"status"`
 	Summary     string    `json:"summary"`
 	Note        string    `json:"note,omitempty"`
@@ -144,8 +146,10 @@ type SecurityIncident struct {
 
 // SecurityDecision is a verdict about a target, from Wayline or a plugin.
 type SecurityDecision struct {
-	ID         string    `json:"id"`
-	Target     string    `json:"target"`
+	ID     string `json:"id"`
+	Target string `json:"target"`
+	// TargetHost is a reverse-DNS name for a single-address target, added when served.
+	TargetHost string    `json:"target_host,omitempty"`
 	Scope      string    `json:"scope"`  // ip or cidr
 	Action     string    `json:"action"` // block, challenge or watch
 	Source     string    `json:"source"`
@@ -197,8 +201,10 @@ type EnforcementReceipt struct {
 
 // AllowlistEntry is a target that must never be blocked.
 type AllowlistEntry struct {
-	ID        string    `json:"id"`
-	CIDR      string    `json:"cidr"`
+	ID   string `json:"id"`
+	CIDR string `json:"cidr"`
+	// Host is a reverse-DNS name for a single-address entry, added when served.
+	Host      string    `json:"host,omitempty"`
 	Comment   string    `json:"comment,omitempty"`
 	Source    string    `json:"source"` // operator or config
 	CreatedAt time.Time `json:"created_at"`

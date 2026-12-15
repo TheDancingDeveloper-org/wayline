@@ -66,6 +66,17 @@ type Config struct {
 	Connectors map[string]Connector `json:"connectors"`
 	Security   Security             `json:"security"`
 	Network    Network              `json:"network"`
+	Enrich     Enrich               `json:"enrich"`
+}
+
+// Enrich configures address enrichment shown in the API and UI.
+type Enrich struct {
+	// PTREnabled turns on background reverse-DNS names. Default true.
+	PTREnabled bool `json:"ptr_enabled"`
+	// PTRTTL is how long a resolved name is trusted (default 1h).
+	PTRTTL time.Duration `json:"ptr_ttl"`
+	// PTRNegTTL is how long a failed or empty lookup is remembered (default 15m).
+	PTRNegTTL time.Duration `json:"ptr_neg_ttl"`
 }
 
 // Network describes which public addresses are on our side of the edge, so
@@ -227,6 +238,11 @@ type rawConfig struct {
 		EstateIPs   []string `yaml:"estate_ips"`
 		EstateCIDRs []string `yaml:"estate_cidrs"`
 	} `yaml:"network"`
+	Enrich struct {
+		PTREnabled *bool  `yaml:"ptr_enabled"`
+		PTRTTL     string `yaml:"ptr_ttl"`
+		PTRNegTTL  string `yaml:"ptr_neg_ttl"`
+	} `yaml:"enrich"`
 	Security struct {
 		Enabled       bool     `yaml:"enabled"`
 		Interval      string   `yaml:"interval"`
@@ -376,6 +392,13 @@ func (l Loader) Parse(b []byte) (*Config, error) {
 			return nil, err
 		}
 		c.Connectors[name] = conn
+	}
+	c.Enrich = Enrich{PTREnabled: raw.Enrich.PTREnabled == nil || *raw.Enrich.PTREnabled}
+	if c.Enrich.PTRTTL, err = positiveDuration("enrich.ptr_ttl", raw.Enrich.PTRTTL, time.Hour); err != nil {
+		return nil, err
+	}
+	if c.Enrich.PTRNegTTL, err = positiveDuration("enrich.ptr_neg_ttl", raw.Enrich.PTRNegTTL, 15*time.Minute); err != nil {
+		return nil, err
 	}
 	if err := parseSecurity(&raw, c); err != nil {
 		return nil, err

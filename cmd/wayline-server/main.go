@@ -19,6 +19,7 @@ import (
 
 	"github.com/TheDancingDeveloper-org/wayline/internal/api"
 	"github.com/TheDancingDeveloper-org/wayline/internal/config"
+	"github.com/TheDancingDeveloper-org/wayline/internal/enrich"
 	"github.com/TheDancingDeveloper-org/wayline/internal/security"
 	"github.com/TheDancingDeveloper-org/wayline/internal/store/sqlite"
 	"github.com/TheDancingDeveloper-org/wayline/internal/web"
@@ -124,9 +125,15 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		secSvc.Run(retainCtx)
 	}()
 
+	var ptr *enrich.PTR
+	if cfg.Enrich.PTREnabled {
+		ptr = enrich.NewPTR(enrich.PTROptions{TTL: cfg.Enrich.PTRTTL, NegTTL: cfg.Enrich.PTRNegTTL})
+		defer ptr.Close()
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.Server.Listen,
-		Handler:           api.New(api.Options{Config: cfg, Store: store, Logger: log, UI: web.Handler(nil), Security: secSvc}).Handler(),
+		Handler:           api.New(api.Options{Config: cfg, Store: store, Logger: log, UI: web.Handler(nil), Security: secSvc, PTR: ptr}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,
