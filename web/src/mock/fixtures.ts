@@ -277,7 +277,9 @@ function topTalkers(scale: number) {
     { entity_id: "lan-tv", name: "living-room-tv", kind: "device", ip: "192.0.2.88", direction: "egress", bytes: s(88_000_000), flows: s(1_200) },
     { entity_id: "host-app", name: "app-01", kind: "host", ip: "192.0.2.21", direction: "ingress", bytes: s(54_000_000), flows: s(9_800) },
     { entity_id: "host-nas", name: "nas-01", kind: "host", ip: "192.0.2.40", direction: "east_west", bytes: s(12_000_000), flows: s(430) },
-    { ip: "198.51.100.23", direction: "ingress", bytes: s(4_200_000), flows: s(310) },
+    { ip: "198.51.100.23", direction: "ingress", bytes: s(4_200_000), flows: s(310),
+      top_ports: [{ port: "tcp/563", bytes: s(4_200_000), flows: s(310) }],
+      targets: [{ entity_id: "host-app", name: "app-01", kind: "host", ip: "192.0.2.21", bytes: s(4_200_000), flows: s(310) }] },
     { entity_id: "ts-laptop", name: "laptop", kind: "host", ip: "198.51.100.7", direction: "ingress", bytes: s(350_000), flows: s(12) },
   ];
 }

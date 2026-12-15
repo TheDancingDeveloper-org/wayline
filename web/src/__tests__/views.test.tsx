@@ -124,6 +124,12 @@ describe("Overview", () => {
     expect(talkers[0]).toHaveTextContent("egress");
     expect(within(talkers[0]!).getByRole("link", { name: "living-room-tv" })).toHaveAttribute("href", "/flows?ip=192.0.2.88");
     expect(talkers.some((r) => r.textContent?.includes("east-west"))).toBe(true);
+    const withTarget = talkers.find((r) => r.textContent?.includes("198.51.100.23"))!;
+    expect(within(withTarget).getByTestId("talker-port")).toHaveTextContent("tcp/563");
+    const target = within(withTarget).getByTestId("talker-target");
+    expect(target).toHaveTextContent("app-01");
+    expect(target).toHaveTextContent("192.0.2.21");
+    expect(target).toHaveAttribute("href", "/hosts");
     expect(screen.getByRole("link", { name: "All flows" })).toHaveAttribute("href", "/flows");
     const rows = screen.getAllByTestId("domain-health-row");
     expect(rows[0]).toHaveTextContent("app.example.test");

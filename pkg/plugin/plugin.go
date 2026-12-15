@@ -31,6 +31,8 @@ type (
 	HTTPStatusTotals   = model.HTTPStatusTotals
 	OverviewPoint      = model.OverviewPoint
 	TopTalker          = model.TopTalker
+	TalkerTarget       = model.TalkerTarget
+	TalkerPort         = model.TalkerPort
 	EntityCounts       = model.EntityCounts
 	DomainSummary      = model.DomainSummary
 	RequestTrace       = model.RequestTrace
