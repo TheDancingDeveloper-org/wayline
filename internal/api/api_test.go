@@ -262,3 +262,43 @@ func TestT4SecretRedaction(t *testing.T) {
 		t.Fatal("expected request logs")
 	}
 }
+
+func TestFlowsDirectionFilter(t *testing.T) {
+	f := newFixture(t, "")
+	body := `{"flows":[
+		{"time":"2026-03-10T11:00:00Z","observer":"fw","src_ip":"10.0.0.1","dst_ip":"198.51.100.1","protocol":"tcp","bytes":10,"packets":1},
+		{"time":"2026-03-10T11:00:01Z","observer":"fw","src_ip":"198.51.100.1","dst_ip":"10.0.0.1","protocol":"tcp","bytes":10,"packets":1},
+		{"time":"2026-03-10T11:00:02Z","observer":"fw","src_ip":"10.0.0.1","dst_ip":"10.0.0.2","protocol":"tcp","bytes":10,"packets":1}]}`
+	if r := f.do("POST", "/api/v1/ingest/flows", f.agent, body); r.Code/100 != 2 {
+		t.Fatalf("ingest %d %s", r.Code, r.Body)
+	}
+	get := func(q string) []map[string]any {
+		r := f.do("GET", "/api/v1/flows?since=3h&"+q, operatorToken, "")
+		if r.Code != 200 {
+			t.Fatalf("%s: %d %s", q, r.Code, r.Body)
+		}
+		var out struct {
+			Flows []map[string]any `json:"flows"`
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Flows
+	}
+	if n := len(get("")); n != 3 {
+		t.Fatalf("unfiltered = %d", n)
+	}
+	eg := get("direction=egress")
+	if len(eg) != 1 || eg[0]["dst_ip"] != "198.51.100.1" {
+		t.Fatalf("egress = %v", eg)
+	}
+	if n := len(get("direction=ingress")); n != 1 {
+		t.Fatalf("ingress = %d", n)
+	}
+	if n := len(get("direction=east_west")); n != 1 {
+		t.Fatalf("east_west = %d", n)
+	}
+	if r := f.do("GET", "/api/v1/flows?direction=sideways", operatorToken, ""); r.Code != 400 {
+		t.Fatalf("bad direction = %d", r.Code)
+	}
+}

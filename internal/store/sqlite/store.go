@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ type Store struct {
 	// partitions caches the raw partition tables known to exist. Guarded by mu.
 	partitions map[string]bool
 	now        func() time.Time
+	estateNets []netip.Prefix
 }
 
 var (
@@ -40,6 +42,10 @@ type Option func(*Store)
 
 // WithClock sets the clock used for server-side timestamps.
 func WithClock(now func() time.Time) Option { return func(s *Store) { s.now = now } }
+
+// WithEstateNets declares extra addresses and networks that are on our side
+// of the edge, such as public WAN or VPS addresses.
+func WithEstateNets(nets []netip.Prefix) Option { return func(s *Store) { s.estateNets = nets } }
 
 func dsn(path string, readOnly bool) string {
 	q := url.Values{}

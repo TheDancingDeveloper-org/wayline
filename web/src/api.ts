@@ -1,6 +1,7 @@
 import { mockFetch } from "./mock/fixtures";
 import { mockSecurity } from "./mock/security";
 import type {
+  Direction,
   AllowlistEntry,
   Anomaly,
   BlockRequest,
@@ -115,8 +116,14 @@ export const api = {
     get<{ domains: DomainSummary[] }>("domains", { since: rangeParam(range) }),
   traces: (range: RangeKey, host?: string) =>
     get<{ traces: RequestTrace[] }>("traces", { since: rangeParam(range), host, limit: 200 }),
-  flows: (range: RangeKey, o: { dedup: boolean; ip?: string }) =>
-    get<FlowsResponse>("flows", { since: rangeParam(range), dedup: o.dedup, ip: o.ip, limit: 500 }),
+  flows: (range: RangeKey, o: { dedup: boolean; ip?: string; direction?: Direction }) =>
+    get<FlowsResponse>("flows", {
+      since: rangeParam(range),
+      dedup: o.dedup,
+      ip: o.ip,
+      direction: o.direction,
+      limit: 500,
+    }),
   http: (range: RangeKey, host?: string) =>
     get<{ events: HttpEvent[] }>("http", { since: rangeParam(range), host, limit: 200 }),
   hosts: () => get<{ hosts: HostSummary[] }>("hosts"),

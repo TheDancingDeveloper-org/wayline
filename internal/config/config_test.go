@@ -336,3 +336,16 @@ func TestSecurityAutoBlockMinSeverity(t *testing.T) {
 		t.Fatal("invalid severity accepted")
 	}
 }
+
+func TestNetworkEstate(t *testing.T) {
+	c, err := Loader{}.Parse([]byte("network:\n  estate_ips: [\"203.0.113.7\"]\n  estate_cidrs: [\"198.51.100.0/24\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Network.EstateNets) != 2 || c.Network.EstateNets[0].String() != "203.0.113.7/32" {
+		t.Fatalf("estate nets = %v", c.Network.EstateNets)
+	}
+	if _, err := (Loader{}).Parse([]byte("network:\n  estate_ips: [nope]\n")); err == nil {
+		t.Fatal("bad estate ip accepted")
+	}
+}

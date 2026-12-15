@@ -65,6 +65,13 @@ type Config struct {
 	Auth       Auth                 `json:"auth"`
 	Connectors map[string]Connector `json:"connectors"`
 	Security   Security             `json:"security"`
+	Network    Network              `json:"network"`
+}
+
+// Network describes which public addresses are on our side of the edge, so
+// traffic from a NATed WAN address or a VPS's public address counts as egress.
+type Network struct {
+	EstateNets []netip.Prefix `json:"estate_nets"` // from estate_ips and estate_cidrs
 }
 
 // Server holds listener settings.
@@ -216,7 +223,11 @@ type rawConfig struct {
 		} `yaml:"bootstrap_tokens"`
 	} `yaml:"auth"`
 	Connectors map[string]map[string]any `yaml:"connectors"`
-	Security   struct {
+	Network    struct {
+		EstateIPs   []string `yaml:"estate_ips"`
+		EstateCIDRs []string `yaml:"estate_cidrs"`
+	} `yaml:"network"`
+	Security struct {
 		Enabled       bool     `yaml:"enabled"`
 		Interval      string   `yaml:"interval"`
 		DefaultTTL    string   `yaml:"default_ttl"`
@@ -295,6 +306,18 @@ func (l Loader) Parse(b []byte) (*Config, error) {
 			return nil, errors.New("config: server.shutdown_timeout must be a positive duration")
 		}
 		c.Server.ShutdownTimeout = d
+	}
+	for _, e := range []struct {
+		field string
+		in    []string
+	}{{"network.estate_ips", raw.Network.EstateIPs}, {"network.estate_cidrs", raw.Network.EstateCIDRs}} {
+		for _, v := range e.in {
+			p, err := parsePrefix(strings.TrimSpace(v))
+			if err != nil {
+				return nil, fmt.Errorf("config: %s: %q is not an address or CIDR", e.field, v)
+			}
+			c.Network.EstateNets = append(c.Network.EstateNets, p)
+		}
 	}
 	if c.Storage.Path == "" {
 		c.Storage.Path = DefaultPath

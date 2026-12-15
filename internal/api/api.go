@@ -280,7 +280,15 @@ func (s *Server) flows(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	fs, err := s.store.QueryFlows(r.Context(), plugin.FlowQuery{TimeRange: tr, IP: r.URL.Query().Get("ip"), Limit: limitParam(r)})
+	dir := r.URL.Query().Get("direction")
+	switch dir {
+	case "", model.DirectionIngress, model.DirectionEgress, model.DirectionEastWest:
+	default:
+		writeError(w, http.StatusBadRequest, "direction must be ingress, egress or east_west")
+		return
+	}
+	fs, err := s.store.QueryFlows(r.Context(), plugin.FlowQuery{TimeRange: tr, IP: r.URL.Query().Get("ip"),
+		Direction: dir, Observer: r.URL.Query().Get("observer"), Limit: limitParam(r)})
 	if err != nil {
 		s.fail(w, r, err)
 		return

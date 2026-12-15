@@ -129,8 +129,10 @@ type TimeRange struct {
 // FlowQuery selects raw flows.
 type FlowQuery struct {
 	TimeRange
-	IP    string // matches either side when set
-	Limit int
+	IP        string // matches either side when set
+	Direction string // ingress, egress or east_west; the stored direction, else inferred from the endpoints
+	Observer  string // matches the observer when set
+	Limit     int
 }
 
 // HTTPQuery selects raw HTTP events.
