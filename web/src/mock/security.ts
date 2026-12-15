@@ -109,14 +109,18 @@ function receipts(decisionId: string, simulated: boolean) {
   }));
 }
 
-function createDecision(o: { target: string; action: "block" | "challenge"; ttlSec: number; source: string; reason?: string; category?: string; ruleId?: string; incidentId?: string }): SecurityDecision {
+function createDecision(o: { target: string; action: "block" | "challenge"; ttlSec: number; source: string; reason?: string; category?: string; ruleId?: string; incidentId?: string; domains?: string[]; hosts?: string[] }): SecurityDecision {
   const t = parseTarget(o.target)!;
   const id = nextId("dec");
   const d: SecurityDecision = {
     id, target: t.target, scope: t.scope, action: o.action, source: o.source, rule_id: o.ruleId, incident_id: o.incidentId,
     reason: o.reason, category: o.category, simulated: false, status: "active",
-    created_at: nowIso(), expires_at: new Date(Date.now() + o.ttlSec * 1000).toISOString(), receipts: [],
+    created_at: nowIso(), receipts: [],
   };
+  // ttl 0 is a permanent decision: no expires_at, only a revoke or allowlist lifts it.
+  if (o.ttlSec > 0) d.expires_at = new Date(Date.now() + o.ttlSec * 1000).toISOString();
+  if (o.domains?.length) d.domains = [...o.domains];
+  if (o.hosts?.length) d.hosts = [...o.hosts];
   d.receipts = receipts(id, false);
   state.decisions.unshift(d);
   return d;
@@ -132,6 +136,7 @@ function overview(): SecurityOverview {
     enforcers_healthy: state.enforcers.filter((e) => e.healthy).length,
     breaker_tripped: [],
     allowlist_count: state.allowlist.length,
+    auto_unblock: false,
   };
 }
 
@@ -146,7 +151,10 @@ function incidentAction(id: string, action: string): MockResult {
       const rule = state.rules.find((r) => r.id === inc.rule_id);
       const act = rule?.action ?? "block";
       let d = state.decisions.find((x) => x.status === "active" && x.target === inc.target && x.action === act);
-      d ??= createDecision({ target: inc.target, action: act, ttlSec: rule?.ttl_sec ?? 3600, source: "operator", reason: inc.summary, category: inc.category, ruleId: inc.rule_id, incidentId: inc.id });
+      d ??= createDecision({ target: inc.target, action: act, ttlSec: rule?.ttl_sec ?? 0, source: "operator", reason: inc.summary, category: inc.category, ruleId: inc.rule_id, incidentId: inc.id, domains: inc.domains, hosts: inc.hosts });
+      // An adopted decision takes on the impact the incident observed.
+      if (!d.domains?.length && inc.domains.length) d.domains = [...inc.domains];
+      if (!d.hosts?.length && inc.hosts?.length) d.hosts = [...inc.hosts];
       inc.status = "approved";
       inc.decision_id = d.id;
       return ok({ incident: inc, decision: d });
@@ -209,11 +217,11 @@ export function mockSecurity(method: string, path: string, q: Record<string, unk
     case "POST decisions": {
       const req = b as unknown as BlockRequest;
       const ttl = req.ttl_sec ?? 0;
-      if (ttl < 0 || ttl > 30 * 86400) return err(400, "ttl_sec must be between 0 and 30 days (0 uses the default)");
+      if (ttl < 0 || ttl > 30 * 86400) return err(400, "ttl_sec must be between 0 (permanent) and 30 days");
       const refused = gate(str(req.target));
       if (refused) return refused;
       const action = req.action === "challenge" ? "challenge" : "block";
-      return ok(createDecision({ target: req.target, action, ttlSec: ttl || 3600, source: "operator", reason: req.reason, category: req.category }), 201);
+      return ok(createDecision({ target: req.target, action, ttlSec: ttl, source: "operator", reason: req.reason, category: req.category }), 201);
     }
     case "DELETE decisions/:id": {
       const d = state.decisions.find((x) => x.id === id);
@@ -235,6 +243,10 @@ export function mockSecurity(method: string, path: string, q: Record<string, unk
         r.mode = b.mode as SecurityRule["mode"];
       }
       if (typeof b.enabled === "boolean") r.enabled = b.enabled;
+      if (typeof b.ttl_sec === "number") {
+        if (b.ttl_sec < 0 || b.ttl_sec > 30 * 86400) return err(400, "ttl_sec must be between 0 (permanent) and 30 days");
+        r.ttl_sec = b.ttl_sec;
+      }
       r.updated_at = nowIso();
       return ok(r);
     }

@@ -15,6 +15,7 @@ import type {
   MapResponse,
   ObserverView,
   OverviewSummary,
+  OverviewPoint,
   PluginsResponse,
   RequestTrace,
   AllowlistEntry,
@@ -227,7 +228,58 @@ export function overview(since: string): OverviewSummary {
     http_errors: Math.round(errs * scale),
     since: ago(0),
     until: ago(0),
+    direction_totals: scaleDirection(scale),
+    http_status: {
+      s2xx: Math.round(domains.reduce((n, d) => n + d.status_2xx, 0) * scale),
+      s3xx: Math.round(domains.reduce((n, d) => n + d.status_3xx, 0) * scale),
+      s4xx: Math.round(domains.reduce((n, d) => n + d.status_4xx, 0) * scale),
+      s5xx: Math.round(errs * scale),
+      avg_duration_ms: 87.4,
+    },
+    series: overviewSeries(scale),
+    top_talkers: topTalkers(scale),
+    entity_counts: {
+      by_source: { cloudflare: 4, agent: 3, tailscale: 2, opnsense: 2, caddy: 1, "billing-enricher": 1 },
+      by_kind: { domain: 3, host: 5, device: 2, tunnel: 1, proxy: 1, service: 1 },
+    },
   };
+}
+
+function scaleDirection(scale: number) {
+  const s = (n: number) => Math.round(n * scale);
+  return {
+    ingress_bytes: s(1_150_000_000), egress_bytes: s(820_000_000), east_west_bytes: s(430_000_000),
+    ingress_flows: s(96_000), egress_flows: s(61_000), east_west_flows: s(25_000),
+  };
+}
+
+/** 24 time buckets with a daytime bulge, deterministic so tests stay stable. */
+function overviewSeries(scale: number): OverviewPoint[] {
+  return Array.from({ length: 24 }, (_, i) => {
+    const wave = 0.55 + 0.45 * Math.sin(((i - 6) / 24) * Math.PI * 2);
+    const ingress = Math.round(60_000_000 * wave * scale);
+    const egress = Math.round(40_000_000 * (0.6 + 0.4 * Math.cos((i / 24) * Math.PI * 2)) * scale);
+    const reqs = Math.round(3_000 * wave * scale);
+    return {
+      time: new Date(Date.now() - (23 - i) * 60 * MIN).toISOString(),
+      flow_bytes: ingress + egress,
+      ingress_bytes: ingress,
+      egress_bytes: egress,
+      http_requests: reqs,
+      http_errors: i % 7 === 3 ? Math.round(reqs * 0.04) : Math.round(reqs * 0.002),
+    };
+  });
+}
+
+function topTalkers(scale: number) {
+  const s = (n: number) => Math.round(n * scale);
+  return [
+    { entity_id: "lan-tv", name: "living-room-tv", kind: "device", ip: "192.0.2.88", direction: "egress", bytes: s(88_000_000), flows: s(1_200) },
+    { entity_id: "host-app", name: "app-01", kind: "host", ip: "192.0.2.21", direction: "ingress", bytes: s(54_000_000), flows: s(9_800) },
+    { entity_id: "host-nas", name: "nas-01", kind: "host", ip: "192.0.2.40", direction: "east_west", bytes: s(12_000_000), flows: s(430) },
+    { ip: "198.51.100.23", direction: "ingress", bytes: s(4_200_000), flows: s(310) },
+    { entity_id: "ts-laptop", name: "laptop", kind: "host", ip: "198.51.100.7", direction: "ingress", bytes: s(350_000), flows: s(12) },
+  ];
 }
 
 type Query = Record<string, string | number | boolean | undefined>;
@@ -385,19 +437,20 @@ export const securityRules: SecurityRule[] = [
   { id: "auth-burst", name: "Auth failure burst", description: "Many 401/403 responses from one address.",
     category: "bruteforce", enabled: true, mode: "observe", window_sec: 120, threshold: 30, action: "challenge", ttl_sec: 1800, updated_at: ago(600) },
   { id: "error-storm", name: "5xx storm", description: "An address that keeps triggering server errors.",
-    category: "abuse", enabled: false, mode: "observe", window_sec: 300, threshold: 50, action: "block", ttl_sec: 900, updated_at: ago(600) },
+    category: "abuse", enabled: false, mode: "observe", window_sec: 300, threshold: 50, action: "block", ttl_sec: 0, updated_at: ago(600) },
 ];
 
 export const securityIncidents: SecurityIncident[] = [
-  { id: "inc-1", rule_id: "multi-domain-scan", category: "scanner", severity: "high", source: "wayline-detector", target: "198.51.100.23",
+  { id: "inc-1", rule_id: "multi-domain-scan", category: "scanner", severity: "critical", source: "wayline-detector", target: "198.51.100.23",
     status: "open", summary: "198.51.100.23 probed 2 domains for sensitive paths (46 hits in 5m)",
-    domains: ["app.example.test", "blog.example.test"], sample_paths: ["/.env", "/wp-login.php", "/.git/config", "/admin"],
+    domains: ["app.example.test", "blog.example.test", "api.example.test"], hosts: ["edge-01", "app-01"],
+    sample_paths: ["/.env", "/wp-login.php", "/.git/config", "/admin"],
     hit_count: 46, first_seen: ago(9), last_seen: ago(1) },
   { id: "inc-2", rule_id: "auth-burst", category: "bruteforce", severity: "medium", source: "wayline-detector", target: "203.0.113.200",
     status: "open", summary: "203.0.113.200 failed authentication 41 times in 2m",
-    domains: ["app.example.test"], sample_paths: ["/login", "/api/session"], hit_count: 41, first_seen: ago(30), last_seen: ago(28) },
+    domains: ["app.example.test"], hosts: ["app-01"], sample_paths: ["/login", "/api/session"], hit_count: 41, first_seen: ago(30), last_seen: ago(28) },
   { id: "inc-3", rule_id: "multi-domain-scan", category: "scanner", severity: "high", source: "wayline-detector", target: "198.51.100.8",
-    status: "enforced", summary: "198.51.100.8 flagged by an external feed", domains: ["blog.example.test"], sample_paths: ["/xmlrpc.php"],
+    status: "enforced", summary: "198.51.100.8 flagged by an external feed", domains: ["blog.example.test"], hosts: ["nas-01"], sample_paths: ["/xmlrpc.php"],
     hit_count: 12, first_seen: ago(180), last_seen: ago(120), decision_id: "dec-2", external_url: "https://intel.example.test/ip/198.51.100.8" },
   { id: "inc-4", rule_id: "error-storm", category: "abuse", severity: "low", source: "wayline-detector", target: "203.0.113.77",
     status: "dismissed", summary: "203.0.113.77 caused 55 5xx responses", domains: ["old.example.test"], sample_paths: ["/search?q=%"],
@@ -406,7 +459,7 @@ export const securityIncidents: SecurityIncident[] = [
 
 export const securityDecisions: SecurityDecision[] = [
   { id: "dec-1", target: "203.0.113.150", scope: "ip", action: "block", source: "operator", reason: "Manual block after abuse report", category: "manual",
-    simulated: false, status: "active", created_at: ago(40), expires_at: soon(20),
+    simulated: false, status: "active", created_at: ago(40), expires_at: soon(20), domains: ["app.example.test"], hosts: ["app-01"],
     receipts: [{ id: "rc-1", decision_id: "dec-1", enforcer: "edge-waf", status: "applied", external_id: "edge-rule-17", updated_at: ago(40) }] },
   { id: "dec-2", target: "198.51.100.8", scope: "ip", action: "block", source: "intel-feed", reason: "Listed by threat feed", category: "listed-by-feed",
     simulated: false, status: "active", created_at: ago(120), expires_at: soon(300), external_url: "https://intel.example.test/ip/198.51.100.8", incident_id: "inc-3",
@@ -414,6 +467,9 @@ export const securityDecisions: SecurityDecision[] = [
   { id: "dec-3", target: "203.0.113.48/28", scope: "cidr", action: "challenge", source: "wayline-detector", rule_id: "auth-burst", reason: "Credential stuffing range", category: "bruteforce",
     simulated: true, status: "active", created_at: ago(15), expires_at: soon(45),
     receipts: [{ id: "rc-3", decision_id: "dec-3", enforcer: "edge-waf", status: "dry_run", updated_at: ago(15) }] },
+  { id: "dec-5", target: "203.0.113.61", scope: "ip", action: "block", source: "operator", reason: "Multi-domain scanner, blocked until revoked", category: "scanner",
+    simulated: false, status: "active", created_at: ago(5), domains: ["app.example.test", "blog.example.test", "api.example.test"], hosts: ["edge-01", "app-01"],
+    receipts: [{ id: "rc-5", decision_id: "dec-5", enforcer: "edge-waf", status: "applied", external_id: "edge-rule-21", updated_at: ago(5) }] },
   { id: "dec-4", target: "203.0.113.9", scope: "ip", action: "block", source: "wayline-detector", rule_id: "multi-domain-scan", reason: "Scanner", category: "scanner",
     simulated: false, status: "expired", created_at: ago(3000), expires_at: ago(2000), receipts: [] },
 ];

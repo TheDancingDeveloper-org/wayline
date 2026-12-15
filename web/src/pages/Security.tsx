@@ -12,12 +12,13 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { DashboardMetricCard } from "@braedonsaunders/appkit-dashboard/primitives";
-import { AlertTriangle, ExternalLink, Gavel, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, ExternalLink, Gavel, Lock, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { Async } from "../components/Async";
 import { safeHttpUrl } from "../components/EntityAnnotations";
+import { bySeverityThenRecent, Impacted, isMultiDomain, SeverityBadges } from "../components/Impact";
 import { ttlLeft } from "../components/Threat";
 import { ago, num } from "../format";
 import { useLoad } from "../hooks";
@@ -31,10 +32,11 @@ import type {
   SecurityIncident,
   SecurityOverview,
   SecurityRule,
-  Severity,
 } from "../types";
 
 type TabKey = "incidents" | "decisions" | "rules" | "allowlist";
+/** Permanent decisions (ttl_sec 0) never lapse; only a revoke or allowlist lifts them. */
+const PERMANENT = 0;
 const TTL_CHOICES = [
   { label: "1h", sec: 3600 },
   { label: "4h", sec: 4 * 3600 },
@@ -47,9 +49,6 @@ const selectClass =
   "h-9 rounded-md border border-[rgb(var(--ch-border))] bg-[rgb(var(--ch-surface))] px-2 text-sm text-[rgb(var(--ch-fg))] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[rgb(var(--ch-ring))]";
 
 const errMsg = (e: unknown): string => (e instanceof ApiError || e instanceof Error ? e.message : String(e));
-
-const severityVariant = (s: Severity): "destructive" | "warning" | "info" | "secondary" =>
-  s === "critical" || s === "high" ? "destructive" : s === "medium" ? "warning" : s === "low" ? "info" : "secondary";
 
 const statusVariant = (s: IncidentStatus): "destructive" | "success" | "secondary" | "info" | "warning" =>
   s === "open" ? "warning" : s === "enforced" || s === "approved" ? "destructive" : s === "allowlisted" ? "success" : "secondary";
@@ -78,6 +77,22 @@ function ExtLink({ url }: { url?: string }) {
       Details <ExternalLink size={11} aria-hidden />
     </a>
   );
+}
+
+/** How long a decision lasts: a countdown, or the Permanent badge when it has no expiry. */
+function Lifetime({ d }: { d: SecurityDecision }) {
+  if (d.status !== "active") return <>{d.revoked_at ? `revoked ${ago(d.revoked_at)}` : d.status}</>;
+  if (!d.expires_at) {
+    return (
+      <Badge variant="destructive" title="No auto-unblock: stays in force until revoked or allowlisted">
+        <span className="inline-flex items-center gap-1" data-testid="permanent-badge">
+          <Lock size={11} aria-hidden />
+          Permanent · manual revoke
+        </span>
+      </Badge>
+    );
+  }
+  return <>{ttlLeft(d.expires_at)}</>;
 }
 
 function Receipts({ d }: { d: SecurityDecision }) {
@@ -124,17 +139,18 @@ function IncidentDrawer({
       {inc && (
         <div className="flex flex-col gap-4 text-sm" data-testid="incident-drawer">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={severityVariant(inc.severity)}>{inc.severity}</Badge>
+            <SeverityBadges severity={inc.severity} domains={inc.domains} />
             <Badge variant={statusVariant(inc.status)}>{inc.status}</Badge>
             <Badge variant="outline">{inc.category}</Badge>
             <Badge variant="outline">rule {inc.rule_id}</Badge>
             <SourceBadge source={inc.source} />
             <ExtLink url={inc.external_url} />
           </div>
-          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             {[
               ["Hits", num(inc.hit_count)],
               ["Domains", num(inc.domains.length)],
+              ["Hosts / Edges", num(inc.hosts?.length ?? 0)],
               ["First seen", ago(inc.first_seen)],
               ["Last seen", ago(inc.last_seen)],
             ].map(([k, v]) => (
@@ -151,6 +167,17 @@ function IncidentDrawer({
                 <Link key={d} to={`/domains?host=${encodeURIComponent(d)}`}>
                   <Badge variant="outline">{d}</Badge>
                 </Link>
+              ))}
+            </div>
+          </section>
+          <section aria-label="Affected hosts" className="flex flex-col gap-1">
+            <h3 className="font-medium">Affected hosts / edges</h3>
+            <div className="flex flex-wrap gap-1">
+              {(inc.hosts ?? []).length === 0 && <span className="text-muted-foreground">None observed</span>}
+              {(inc.hosts ?? []).map((h) => (
+                <Badge key={h} variant="outline">
+                  {h}
+                </Badge>
               ))}
             </div>
           </section>
@@ -181,11 +208,18 @@ function IncidentActions({ inc, act, onDone }: { inc: SecurityIncident; act: Act
   const run = (fn: () => Promise<unknown>, ok: string) => void act.run(fn, ok).then((good) => good && onDone?.());
   return (
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Actions for ${inc.target}`}>
-      {TTL_CHOICES.map((t) => (
-        <Button key={t.label} size="sm" aria-label={`Block ${inc.target} for ${t.label}`} onClick={() => run(() => act.blockIncident(inc, t.sec), `Blocked ${inc.target} for ${t.label}`)}>
-          Block {t.label}
-        </Button>
-      ))}
+      <Button size="sm" aria-label={`Block ${inc.target} permanently`} title="No auto-unblock: stays blocked until you revoke it" onClick={() => run(() => act.blockIncident(inc, PERMANENT), `Blocked ${inc.target} permanently`)}>
+        <Lock size={13} aria-hidden />
+        <span className="ml-1">Block · Permanent</span>
+      </Button>
+      <span className="flex items-center gap-1" role="group" aria-label="Timed block">
+        <span className="text-xs text-muted-foreground">or for</span>
+        {TTL_CHOICES.map((t) => (
+          <Button key={t.label} size="sm" variant="outline" aria-label={`Block ${inc.target} for ${t.label}`} onClick={() => run(() => act.blockIncident(inc, t.sec), `Blocked ${inc.target} for ${t.label}`)}>
+            {t.label}
+          </Button>
+        ))}
+      </span>
       <Button size="sm" variant="outline" onClick={() => run(() => api.security.incidentAction(inc.id, { action: "dismiss" }), "Incident dismissed")}>
         Dismiss
       </Button>
@@ -196,7 +230,36 @@ function IncidentActions({ inc, act, onDone }: { inc: SecurityIncident; act: Act
   );
 }
 
-function IncidentsTab({ incidents, act }: { incidents: SecurityIncident[]; act: Actions }) {
+const uniq = (xs: string[]): string[] => [...new Set(xs)];
+
+function ImpactSummary({ incidents, autoUnblock }: { incidents: SecurityIncident[]; autoUnblock?: boolean }) {
+  const open = incidents.filter((i) => i.status === "open");
+  const stats = [
+    ["Critical / High", num(open.filter((i) => i.severity === "critical" || i.severity === "high").length)],
+    ["Multi-domain", num(open.filter((i) => isMultiDomain(i.domains)).length)],
+    ["Impacted domains", num(uniq(open.flatMap((i) => i.domains)).length)],
+    ["Impacted hosts", num(uniq(open.flatMap((i) => i.hosts ?? [])).length)],
+  ];
+  return (
+    <div className="flex flex-wrap items-stretch gap-2" data-testid="impact-summary" role="group" aria-label="Impact summary">
+      {stats.map(([k, v]) => (
+        <div key={k} className="min-w-28 flex-1 rounded-lg border p-2">
+          <div className="text-xs text-muted-foreground">{k}</div>
+          <div className="text-lg font-semibold tabular-nums">{v}</div>
+        </div>
+      ))}
+      {autoUnblock === false && (
+        <div className="flex items-center rounded-lg border px-3">
+          <Badge variant="warning" title="Decisions never lapse by themselves; revoke them by hand">
+            Auto-unblock: Off (manual revoke)
+          </Badge>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function IncidentsTab({ incidents, act, autoUnblock }: { incidents: SecurityIncident[]; act: Actions; autoUnblock?: boolean }) {
   const [filter, setFilter] = useState<IncidentFilter>("open");
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -207,12 +270,13 @@ function IncidentsTab({ incidents, act }: { incidents: SecurityIncident[]; act: 
         if (i.status !== "enforced" && i.status !== "approved") return false;
       } else if (filter !== "all" && i.status !== filter) return false;
       if (!q) return true;
-      return [i.target, i.category, i.rule_id, i.source, i.summary, ...i.domains, ...i.sample_paths].some((s) => s.toLowerCase().includes(q));
+      return [i.target, i.category, i.rule_id, i.source, i.summary, ...i.domains, ...(i.hosts ?? []), ...i.sample_paths].some((s) => s.toLowerCase().includes(q));
     })
-    .sort((a, b) => Date.parse(b.last_seen) - Date.parse(a.last_seen));
+    .sort(bySeverityThenRecent);
   const open = incidents.find((i) => i.id === openId);
   return (
     <div className="flex flex-col gap-3">
+      <ImpactSummary incidents={incidents} autoUnblock={autoUnblock} />
       <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Incident filters">
         <div className="flex flex-wrap gap-1" role="group" aria-label="Incident status">
           {INCIDENT_FILTERS.map((f) => (
@@ -229,10 +293,10 @@ function IncidentsTab({ incidents, act }: { incidents: SecurityIncident[]; act: 
         <ul className="flex flex-col gap-2">
           {rows.map((i) => (
             <li key={i.id} className="rounded-lg border" data-testid="incident-row">
-              <button type="button" className="flex w-full flex-col gap-1.5 p-3 text-left" onClick={() => setOpenId(i.id)} aria-label={`Inspect incident ${i.target}`}>
+              <button type="button" className="flex w-full flex-col gap-1.5 p-3 pb-1.5 text-left" onClick={() => setOpenId(i.id)} aria-label={`Inspect incident ${i.target}`}>
                 <span className="flex flex-wrap items-center gap-2">
                   <span className="font-mono font-medium">{i.target}</span>
-                  <Badge variant={severityVariant(i.severity)}>{i.severity}</Badge>
+                  <SeverityBadges severity={i.severity} domains={i.domains} />
                   <Badge variant={statusVariant(i.status)}>{i.status}</Badge>
                   <Badge variant="outline">{i.category}</Badge>
                   <SourceBadge source={i.source} />
@@ -241,17 +305,13 @@ function IncidentsTab({ incidents, act }: { incidents: SecurityIncident[]; act: 
                   </span>
                 </span>
                 <span className="text-sm text-muted-foreground">{i.summary}</span>
-                <span className="flex flex-wrap gap-1">
-                  {i.domains.map((d) => (
-                    <Badge key={d} variant="outline">
-                      {d}
-                    </Badge>
-                  ))}
-                </span>
                 {i.sample_paths.length > 0 && (
                   <span className="truncate font-mono text-xs text-muted-foreground">{i.sample_paths.slice(0, 3).join("  ")}</span>
                 )}
               </button>
+              <div className="px-3 pb-3">
+                <Impacted domains={i.domains} hosts={i.hosts} />
+              </div>
               {i.status === "open" && (
                 <div className="border-t px-3 py-2">
                   <IncidentActions inc={i} act={act} />
@@ -271,7 +331,7 @@ function IncidentsTab({ incidents, act }: { incidents: SecurityIncident[]; act: 
 function BlockDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
   const [target, setTarget] = useState("");
   const [action, setAction] = useState<"block" | "challenge">("block");
-  const [ttl, setTtl] = useState(3600);
+  const [ttl, setTtl] = useState(PERMANENT);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -335,6 +395,7 @@ function BlockDialog({ open, onClose, onDone }: { open: boolean; onClose: () => 
           <label className="flex flex-col gap-1 text-sm">
             Duration
             <select aria-label="Duration" className={selectClass} value={ttl} onChange={(e) => setTtl(Number(e.target.value))}>
+              <option value={PERMANENT}>Permanent (no auto-unblock)</option>
               {TTL_CHOICES.map((t) => (
                 <option key={t.sec} value={t.sec}>
                   {t.label}
@@ -390,6 +451,7 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
               <Th>Target</Th>
               <Th>Action</Th>
               <Th>Source</Th>
+              <Th>Impacted</Th>
               <Th>Reason</Th>
               <Th>Expires</Th>
               <Th>Enforcers</Th>
@@ -403,6 +465,7 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
                 <td className="p-2">
                   <span className="flex flex-wrap items-center gap-1">
                     <Badge variant={d.action === "block" ? "destructive" : "warning"}>{d.action}</Badge>
+                    <SeverityBadges domains={d.domains} />
                     {d.simulated && <Badge variant="info">simulated</Badge>}
                     {d.status !== "active" && <Badge variant="secondary">{d.status}</Badge>}
                   </span>
@@ -413,11 +476,14 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
                     <ExtLink url={d.external_url} />
                   </span>
                 </td>
+                <td className="min-w-52 p-2">
+                  <Impacted domains={d.domains} hosts={d.hosts} />
+                </td>
                 <td className="p-2 text-muted-foreground">
                   {d.category && <Badge variant="outline">{d.category}</Badge>} {d.reason}
                 </td>
-                <td className="whitespace-nowrap p-2 tabular-nums" title={d.expires_at ?? "permanent"}>
-                  {d.status === "active" ? (d.expires_at ? ttlLeft(d.expires_at) : "permanent") : d.revoked_at ? `revoked ${ago(d.revoked_at)}` : d.status}
+                <td className="whitespace-nowrap p-2 tabular-nums" title={d.expires_at ?? "Permanent: no auto-unblock"}>
+                  <Lifetime d={d} />
                 </td>
                 <td className="p-2">
                   <Receipts d={d} />
@@ -440,6 +506,16 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
 }
 
 // ------------------------------------------------------- rules & enforcers
+
+const RULE_TTLS = [
+  { label: "15m", sec: 900 },
+  { label: "30m", sec: 1800 },
+  ...TTL_CHOICES.map((t) => ({ label: t.label, sec: t.sec })),
+  { label: "7d", sec: 7 * 86400 },
+];
+/** Timed options, plus the rule's current value when it is not one of the presets. */
+const ruleTtls = (current: number) =>
+  current === PERMANENT || RULE_TTLS.some((t) => t.sec === current) ? RULE_TTLS : [...RULE_TTLS, { label: `${Math.round(current / 60)}m`, sec: current }];
 
 function RulesTab({ rules, detectorEnabled, enforcers, tripped, act }: { rules: SecurityRule[]; detectorEnabled: boolean; enforcers: EnforcerStatus[]; tripped: string[]; act: Actions }) {
   return (
@@ -475,7 +551,24 @@ function RulesTab({ rules, detectorEnabled, enforcers, tripped, act }: { rules: 
                   ≥{num(r.threshold)} in {r.window_sec}s{r.min_domains ? ` · ${r.min_domains}+ domains` : ""}
                 </td>
                 <td className="whitespace-nowrap p-2 text-xs">
-                  {r.action} · {Math.round(r.ttl_sec / 60)}m
+                  <div className="flex flex-col items-start gap-1">
+                    <span>
+                      {r.action} · {r.ttl_sec === PERMANENT ? <Badge variant="destructive">Permanent</Badge> : `${Math.round(r.ttl_sec / 60)}m`}
+                    </span>
+                    <select
+                      aria-label={`Duration for ${r.name}`}
+                      className={selectClass}
+                      value={r.ttl_sec}
+                      onChange={(e) => void act.run(() => api.security.updateRule(r.id, { ttl_sec: Number(e.target.value) }), `${r.name}: ${Number(e.target.value) === PERMANENT ? "permanent" : "timed"}`)}
+                    >
+                      <option value={PERMANENT}>Permanent (no auto-unblock)</option>
+                      {ruleTtls(r.ttl_sec).map((t) => (
+                        <option key={t.sec} value={t.sec}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </td>
                 <td className="p-2">
                   <select
@@ -739,7 +832,7 @@ export function Security() {
                 value={tab}
                 onValueChange={(v) => setTab(v as TabKey)}
               />
-              {tab === "incidents" && <IncidentsTab incidents={d.incidents} act={act} />}
+              {tab === "incidents" && <IncidentsTab incidents={d.incidents} act={act} autoUnblock={o.auto_unblock} />}
               {tab === "decisions" && <DecisionsTab decisions={d.decisions} act={act} reload={state.reload} />}
               {tab === "rules" && <RulesTab rules={d.rules} detectorEnabled={d.detectorEnabled} enforcers={d.enforcers} tripped={o.breaker_tripped} act={act} />}
               {tab === "allowlist" && <AllowlistTab entries={d.allowlist} act={act} />}

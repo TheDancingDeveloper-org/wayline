@@ -133,6 +133,54 @@ export interface OverviewSummary {
   http_errors: number;
   since: string;
   until: string;
+  /** Deep-overview fields (internal/model OverviewSummary). Older servers omit them. */
+  direction_totals?: DirectionTotals;
+  http_status?: HttpStatusTotals;
+  series?: OverviewPoint[];
+  top_talkers?: TopTalker[];
+  entity_counts?: EntityCounts;
+}
+
+export interface DirectionTotals {
+  ingress_bytes: number;
+  egress_bytes: number;
+  east_west_bytes: number;
+  ingress_flows: number;
+  egress_flows: number;
+  east_west_flows: number;
+}
+
+export interface HttpStatusTotals {
+  s2xx: number;
+  s3xx: number;
+  s4xx: number;
+  s5xx: number;
+  avg_duration_ms: number;
+}
+
+/** One time bucket of the overview series. */
+export interface OverviewPoint {
+  time: string;
+  flow_bytes: number;
+  ingress_bytes: number;
+  egress_bytes: number;
+  http_requests: number;
+  http_errors: number;
+}
+
+export interface TopTalker {
+  entity_id?: string;
+  name?: string;
+  kind?: string;
+  ip: string;
+  direction: Direction | string;
+  bytes: number;
+  flows: number;
+}
+
+export interface EntityCounts {
+  by_source: Record<string, number>;
+  by_kind: Record<string, number>;
 }
 
 export interface DomainSummary {
@@ -340,6 +388,8 @@ export interface SecurityIncident {
   summary: string;
   note?: string;
   domains: string[];
+  /** Hosts or edges the traffic crossed. */
+  hosts?: string[];
   sample_paths: string[];
   hit_count: number;
   first_seen: string;
