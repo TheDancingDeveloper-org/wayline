@@ -66,6 +66,16 @@ describe("posture", () => {
     expect(screen.getByText(/optional external plugins/)).toBeInTheDocument();
   });
 
+  it("shows enforcer chips with descriptions and jumps to the Rules & Enforcers tab", async () => {
+    at(<Security />);
+    const chip = await screen.findByTestId("enforcer-chip");
+    expect(chip).toHaveTextContent("edge-waf · enforce");
+    expect(chip).toHaveAttribute("title", "Edge firewall IP access rules (block)");
+    await userEvent.click(chip);
+    expect(await screen.findByTestId("enforcer-description")).toHaveTextContent("Edge firewall IP access rules (block)");
+    expect(rowFor("enforcer-row", "edge-waf")).toHaveTextContent("healthy");
+  });
+
   it("warns when a circuit breaker has tripped", async () => {
     const real = api.security.overview;
     vi.spyOn(api.security, "overview").mockImplementation(async () => ({ ...(await real()), breaker_tripped: ["auth-burst"] }));

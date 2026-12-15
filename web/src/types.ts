@@ -482,8 +482,19 @@ export interface EnforcerStatus {
   scopes: string[];
   actions: string[];
   active_count: number;
+  /** What the enforcer says it blocks, as it reports it. */
+  description?: string;
   last_error?: string;
   last_checked?: string;
+}
+
+/** Lightweight enforcer entry on the security overview. */
+export interface EnforcerSummary {
+  name: string;
+  mode: "enforce" | "dry_run";
+  healthy: boolean;
+  description?: string;
+  active_count: number;
 }
 
 export interface SecurityOverview {
@@ -496,6 +507,7 @@ export interface SecurityOverview {
   allowlist_count: number;
   auto_unblock?: boolean;
   auto_block_min_severity?: AutoBlockSeverity;
+  enforcers?: EnforcerSummary[];
 }
 
 /** Lowest severity an enforcing rule blocks on its own; "off" disables auto-block. */
