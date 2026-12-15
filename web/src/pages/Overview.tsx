@@ -279,9 +279,13 @@ export function Overview() {
                             <tr key={`${t.ip}-${t.direction}`} className="border-t" data-testid="talker-row">
                               <td className="py-1.5 pr-2">
                                 <Link className="hover:underline" to={`/flows?ip=${encodeURIComponent(t.ip)}`}>
-                                  {t.name || t.ip}
+                                  {t.name || t.hostname || t.ip}
                                 </Link>
-                                {t.name && <div className="font-mono text-xs text-muted-foreground">{t.ip}</div>}
+                                {(t.name || t.hostname) && (
+                                  <div className="truncate font-mono text-xs text-muted-foreground" data-testid="talker-ip">
+                                    {t.ip}
+                                  </div>
+                                )}
                                 {((t.top_ports?.length ?? 0) > 0 || (t.targets?.length ?? 0) > 0) && (
                                   <div className="mt-1 flex flex-wrap items-center gap-1 text-xs" data-testid="talker-detail">
                                     {t.top_ports?.map((p) => (
@@ -298,7 +302,7 @@ export function Overview() {
                                         title={`${g.ip}: ${bytes(g.bytes)}, ${num(g.flows)} flows`}
                                         data-testid="talker-target"
                                       >
-                                        {g.name ? `${g.name} ` : ""}
+                                        {g.name || g.hostname ? `${g.name || g.hostname} ` : ""}
                                         <span className="font-mono text-muted-foreground">{g.ip}</span>
                                       </Link>
                                     ))}
