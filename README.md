@@ -28,9 +28,17 @@ Early bootstrap. The repository currently holds the design, license and CI.
 
 ```sh
 make build      # Go server and agent
-make web-build  # embedded UI
+make web-build  # embedded UI (then `make build` embeds it in wayline-server)
 make test lint
 ```
+
+UI development: `cd web && pnpm install && pnpm dev:mock` runs the UI against
+typed mock data with no server; `pnpm dev` proxies `/api` to a local
+`wayline-server` on `127.0.0.1:8470`.
+
+Container images (linux/amd64 and linux/arm64) come from the `Dockerfile`
+targets `server` and `agent`; sample Kubernetes manifests are in
+[deploy/k8s](deploy/k8s).
 
 ## License
 

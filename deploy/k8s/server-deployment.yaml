@@ -1,0 +1,119 @@
+# Wayline server: API, correlator and the embedded UI in one container.
+# Replace REGISTRY/TAG, the hostnames and the Secret values before applying.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wayline-server
+  namespace: wayline
+data:
+  server.yaml: |
+    server:
+      listen: 0.0.0.0:8470
+    storage:
+      path: /data/wayline.db
+      retention_days: 14
+    auth:
+      # The token itself comes from the wayline-server Secret.
+      operator_token_env: WAYLINE_OPERATOR_TOKEN
+    # Connectors are opt-in. Example (uncomment and fill in):
+    # connectors:
+    #   cloudflare:
+    #     enabled: true
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: wayline-server
+  namespace: wayline
+type: Opaque
+stringData:
+  # Placeholder only. Generate a long random value and manage it with your own
+  # secret tooling; never commit a real token.
+  operator-token: CHANGE-ME
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: wayline-data
+  namespace: wayline
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wayline-server
+  namespace: wayline
+  labels:
+    app.kubernetes.io/name: wayline-server
+spec:
+  # SQLite (WAL) on a ReadWriteOnce volume: exactly one replica.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: wayline-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: wayline-server
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: wayline-server
+          image: REGISTRY/wayline-server:TAG
+          args: ["-config", "/etc/wayline/server.yaml"]
+          ports:
+            - name: http
+              containerPort: 8470
+          env:
+            - name: WAYLINE_OPERATOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: wayline-server
+                  key: operator-token
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /etc/wayline
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: wayline-data
+        - name: config
+          configMap:
+            name: wayline-server

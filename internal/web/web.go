@@ -48,6 +48,10 @@ func Handler(fsys fs.FS) http.Handler {
 		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if name != "" && name != "index.html" && !strings.HasPrefix(path.Base(name), ".") {
 			if st, err := fs.Stat(fsys, name); err == nil && !st.IsDir() {
+				// Vite content-hashes everything under assets/, so it never changes.
+				if strings.HasPrefix(name, "assets/") {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
 				files.ServeHTTP(w, r)
 				return
 			}

@@ -1,0 +1,111 @@
+# One wayline-agent per node. It reads host metrics, conntrack and (optionally)
+# a local tailscaled and never writes to the host. Create the agent token with
+#   wayline-server token create -kind agent -name <node>
+# and store it in the wayline-agent Secret. Replace REGISTRY/TAG and the URL.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wayline-agent
+  namespace: wayline
+data:
+  agent.yaml: |
+    server_url: https://wayline.example.test
+    token_file: /etc/wayline/token/token
+    proc_root: /host/proc
+    spool:
+      dir: /var/lib/wayline-agent/spool
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: wayline-agent
+  namespace: wayline
+type: Opaque
+stringData:
+  # Placeholder only; never commit a real token.
+  token: CHANGE-ME
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: wayline-agent
+  namespace: wayline
+  labels:
+    app.kubernetes.io/name: wayline-agent
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: wayline-agent
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: wayline-agent
+    spec:
+      # The host network namespace is needed to see conntrack and /proc/net.
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      tolerations:
+        - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: wayline-agent
+          image: REGISTRY/wayline-agent:TAG
+          args: ["-config", "/etc/wayline/agent.yaml"]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/wayline
+              readOnly: true
+            - name: token
+              mountPath: /etc/wayline/token
+              readOnly: true
+            - name: host-proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: tailscale
+              mountPath: /var/run/tailscale
+              readOnly: true
+            - name: spool
+              mountPath: /var/lib/wayline-agent/spool
+      volumes:
+        - name: config
+          configMap:
+            name: wayline-agent
+        - name: token
+          secret:
+            secretName: wayline-agent
+            items:
+              - key: token
+                path: token
+        - name: host-proc
+          hostPath:
+            path: /proc
+            type: Directory
+        - name: tailscale
+          hostPath:
+            # Absent when the node does not run tailscaled; the agent then
+            # skips tailnet discovery.
+            path: /var/run/tailscale
+            type: DirectoryOrCreate
+        - name: spool
+          emptyDir:
+            sizeLimit: 128Mi
