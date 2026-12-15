@@ -256,11 +256,24 @@ size limit and 405 on a wrong method. It validates requests with
 `EnforceRequest.Validate`. Each enforcer has a timeout and a circuit breaker;
 what each did is stored as an `EnforcementReceipt`.
 
+Two contrib plugins are worked examples:
+
+- `contrib/plugins/cloudflare-waf` is a dedicated enforcer. It adds block and
+  challenge decisions to a Cloudflare account Custom IP List (one WAF custom
+  rule matches the list on every zone) or as IP Access Rules, using the
+  standard library only. It refuses private, CGNAT/Tailscale, loopback and
+  too-wide targets itself, as defense in depth behind the safety gate.
+- `contrib/plugins/crowdsec` is read-only by default. Set
+  `CROWDSEC_ENFORCE_ENABLED=true` and give it a CrowdSec watcher login and it
+  also serves the enforcer routes, writing `origin: wayline` decisions to the
+  CrowdSec Local API.
+
 ### Push threat-intel plugins
 
 A plugin with a `wl_plug_` token can `PushDecisions` (`POST
 /api/v1/ingest/decisions`). The source is the token's name. Wayline stores and
 shows these decisions (and puts a `threat` on matching map nodes) but does not
-enforce them. Generic `annotation.threat_*` entity labels (`status`,
+enforce them. `contrib/plugins/crowdsec` pushes its active decisions this way,
+so they show on the generic security page. Generic `annotation.threat_*` entity labels (`status`,
 `category`, `source`, `action`, `url`, `expires_at`) also surface as a map
 node's `threat`.

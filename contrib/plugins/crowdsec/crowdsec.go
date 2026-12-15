@@ -1,7 +1,9 @@
 // Package main implements a Wayline plugin that surfaces active CrowdSec
-// decisions (bans, captchas, ...) as entities, address bindings and entity
-// annotations. It only ever reads from the CrowdSec Local API (LAPI) with a
-// bouncer key and uses nothing but the standard library for that.
+// decisions (bans, captchas, ...) as entities, address bindings, entity
+// annotations and generic Wayline security decisions. By default it only
+// reads from the CrowdSec Local API (LAPI) with a bouncer key. An opt-in
+// enforcer (enforce.go) can also write decisions with watcher credentials.
+// It uses nothing but the standard library.
 package main
 
 import (
@@ -478,6 +480,12 @@ type Config struct {
 	PublicURL       string
 	TTL             time.Duration
 	Interval        time.Duration
+
+	// Opt-in LAPI enforcement (CROWDSEC_ENFORCE_ENABLED, default false).
+	EnforceEnabled  bool
+	MachineLogin    string
+	MachinePassword pluginsdk.Token
+	Simulated       bool
 }
 
 func tokenFrom(file, envName string, getenv func(string) string) (pluginsdk.Token, error) {
@@ -573,7 +581,46 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if c.Interval, err = durationEnv(getenv, "CROWDSEC_INTERVAL", 60*time.Second); err != nil {
 		return c, err
 	}
+	if c.EnforceEnabled, err = boolEnv(getenv, "CROWDSEC_ENFORCE_ENABLED", false); err != nil {
+		return c, err
+	}
+	if c.Simulated, err = boolEnv(getenv, "CROWDSEC_SIMULATED", false); err != nil {
+		return c, err
+	}
+	if c.EnforceEnabled {
+		c.MachineLogin = strings.TrimSpace(getenv("CROWDSEC_MACHINE_LOGIN"))
+		if c.MachineLogin == "" {
+			return c, errors.New("CROWDSEC_MACHINE_LOGIN is required when CROWDSEC_ENFORCE_ENABLED is true")
+		}
+		pwEnv := getenv("CROWDSEC_MACHINE_PASSWORD_ENV")
+		if pwEnv == "" && getenv("CROWDSEC_MACHINE_PASSWORD_FILE") == "" {
+			pwEnv = "CROWDSEC_MACHINE_PASSWORD"
+		}
+		if c.MachinePassword, err = tokenFrom(getenv("CROWDSEC_MACHINE_PASSWORD_FILE"), pwEnv, getenv); err != nil {
+			return c, err
+		}
+		if !c.MachinePassword.IsSet() {
+			return c, errors.New("a CrowdSec machine password is required (CROWDSEC_MACHINE_PASSWORD_FILE or CROWDSEC_MACHINE_PASSWORD_ENV)")
+		}
+	}
 	return c, nil
+}
+
+// NewEnforcer builds the opt-in LAPI enforcer for cfg, or nil when
+// enforcement is disabled. p supplies the active-decision count.
+func NewEnforcer(cfg Config, p *Plugin) (*LAPIEnforcer, error) {
+	if !cfg.EnforceEnabled {
+		return nil, nil
+	}
+	hc, err := NewHTTPClient(cfg.CAFile, cfg.Insecure)
+	if err != nil {
+		return nil, err
+	}
+	e := &LAPIEnforcer{BaseURL: cfg.LAPIURL, Login: cfg.MachineLogin, Password: cfg.MachinePassword, Simulated: cfg.Simulated, HTTP: hc}
+	if p != nil {
+		e.Active = p.waylineActive
+	}
+	return e, nil
 }
 
 // NewPlugin builds the Plugin for cfg.
