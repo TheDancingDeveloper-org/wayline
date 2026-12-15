@@ -19,6 +19,7 @@ import (
 	"github.com/TheDancingDeveloper-org/wayline/internal/connectors/traefik"
 	"github.com/TheDancingDeveloper-org/wayline/internal/correlator"
 	"github.com/TheDancingDeveloper-org/wayline/internal/plugins/external"
+	"github.com/TheDancingDeveloper-org/wayline/internal/security"
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
 )
 
@@ -32,6 +33,7 @@ type built struct {
 	topology  []topologyJob
 	flows     []plugin.FlowSource
 	webhooks  []*external.Runner
+	enforcers []*security.Enforcer
 	anomalies time.Duration
 }
 
@@ -79,6 +81,13 @@ func buildConnectors(cfg *config.Config, log *slog.Logger) (built, error) {
 			var r *external.Runner
 			if r, err = external.New(name, c, external.Options{Logger: log}); err == nil {
 				b.webhooks = append(b.webhooks, r)
+			}
+		case "enforcer":
+			// An enforcer is called only for decisions an operator approved
+			// or a rule in enforce mode made; registering one changes nothing.
+			var e *security.Enforcer
+			if e, err = security.NewEnforcer(name, c, security.EnforcerOptions{}); err == nil {
+				b.enforcers = append(b.enforcers, e)
 			}
 		default:
 			log.Warn("connector kind is not built in; skipping", "connector", name, "kind", kind)

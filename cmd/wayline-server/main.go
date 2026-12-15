@@ -19,6 +19,7 @@ import (
 
 	"github.com/TheDancingDeveloper-org/wayline/internal/api"
 	"github.com/TheDancingDeveloper-org/wayline/internal/config"
+	"github.com/TheDancingDeveloper-org/wayline/internal/security"
 	"github.com/TheDancingDeveloper-org/wayline/internal/store/sqlite"
 	"github.com/TheDancingDeveloper-org/wayline/internal/web"
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
@@ -106,9 +107,26 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		retain(retainCtx, store, cfg.Storage.RetentionDays, log)
 	}()
 
+	// The Security service always exists, so the read-only endpoints work
+	// with the detector off. Its loop detects only when security.enabled,
+	// and acts only through enforcers an operator registered.
+	var disp *security.Dispatcher
+	if len(conns.enforcers) > 0 {
+		disp = &security.Dispatcher{Enforcers: conns.enforcers, Log: log}
+	}
+	secSvc, err := security.New(security.Options{Store: store, Config: cfg.Security, Dispatcher: disp, Logger: log})
+	if err != nil {
+		return err
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		secSvc.Run(retainCtx)
+	}()
+
 	srv := &http.Server{
 		Addr:              cfg.Server.Listen,
-		Handler:           api.New(api.Options{Config: cfg, Store: store, Logger: log, UI: web.Handler(nil)}).Handler(),
+		Handler:           api.New(api.Options{Config: cfg, Store: store, Logger: log, UI: web.Handler(nil), Security: secSvc}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,

@@ -16,6 +16,7 @@ import (
 	"github.com/TheDancingDeveloper-org/wayline/internal/config"
 	"github.com/TheDancingDeveloper-org/wayline/internal/correlator"
 	"github.com/TheDancingDeveloper-org/wayline/internal/model"
+	"github.com/TheDancingDeveloper-org/wayline/internal/security"
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
 )
 
@@ -31,6 +32,9 @@ type Options struct {
 	Logger *slog.Logger
 	UI     http.Handler     // optional; serves everything outside /api/
 	Now    func() time.Time // optional clock
+	// Security serves /api/v1/security/*. Nil builds a read-mostly service
+	// (no enforcers, detector off) when the store supports security.
+	Security *security.Service
 }
 
 // Server serves the API.
@@ -41,6 +45,8 @@ type Server struct {
 	ui             http.Handler
 	now            func() time.Time
 	operatorDigest []byte
+	sec            *security.Service
+	secStore       plugin.SecurityStore
 }
 
 // New builds a Server.
@@ -51,6 +57,21 @@ func New(o Options) *Server {
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	s.sec = o.Security
+	if ss, ok := o.Store.(security.Store); ok {
+		s.secStore = ss
+		if s.sec == nil {
+			sec, err := security.New(security.Options{Store: ss, Config: o.Config.Security, Logger: s.log, Now: s.now})
+			if err != nil {
+				s.log.Error("security unavailable", "err", err)
+			} else {
+				s.sec = sec
+			}
+		}
+	}
+	if s.sec != nil && s.secStore == nil {
+		s.sec = nil
 	}
 	if tok := s.cfg.Auth.OperatorToken; tok.IsSet() {
 		sum := sha256.Sum256([]byte(tok.Reveal()))
@@ -88,6 +109,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/ingest/metrics", ingest(http.HandlerFunc(s.ingestMetrics)))
 	mux.Handle("POST /api/v1/plugins/register", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.registerPlugin)))
 	mux.Handle("POST /api/v1/agents/heartbeat", s.requireScoped(plugin.TokenAgent)(http.HandlerFunc(s.heartbeat)))
+
+	s.routeSecurity(mux, op)
 
 	// Every other /api/ path is a JSON 404 that still demands auth first,
 	// so probing does not reveal which routes exist.

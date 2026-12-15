@@ -222,3 +222,63 @@ auth:
 		}
 	}
 }
+
+func TestSecurityDefaultsAndParse(t *testing.T) {
+	c, err := loader().Parse([]byte("security:\n  enabled: false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := c.Security
+	if s.Enabled || s.Interval != DefaultSecurityInterval || s.DefaultTTL != DefaultSecurityTTL ||
+		s.MaxAutoBlocks != DefaultMaxAutoBlocks || s.BreakerWindow != DefaultSecurityBreakerWindow {
+		t.Fatalf("defaults = %+v", s)
+	}
+	c, err = loader().Parse([]byte(`
+security:
+  enabled: true
+  interval: 1m
+  default_ttl: 2h
+  max_auto_blocks_per_10m: 5
+  breaker_window: 20m
+  protected_cidrs: [198.51.100.0/24, 203.0.113.9]
+  allowlist: [192.0.2.1]
+  rules:
+    http-4xx-spray:
+      mode: approve
+      threshold: 50
+      window: 10m
+      ttl: 30m
+      enabled: false
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = c.Security
+	r := s.Rules["http-4xx-spray"]
+	if !s.Enabled || s.Interval.String() != "1m0s" || s.DefaultTTL.String() != "2h0m0s" || s.MaxAutoBlocks != 5 ||
+		len(s.ProtectedCIDRs) != 2 || s.ProtectedCIDRs[1].String() != "203.0.113.9/32" || len(s.Allowlist) != 1 ||
+		r.Mode != "approve" || r.Threshold != 50 || r.Window.String() != "10m0s" || r.TTL.String() != "30m0s" ||
+		r.Enabled == nil || *r.Enabled {
+		t.Fatalf("parsed = %+v", s)
+	}
+}
+
+func TestSecurityRejectsBadValues(t *testing.T) {
+	for name, y := range map[string]string{
+		"interval":   "security:\n  interval: soon\n",
+		"ttl":        "security:\n  default_ttl: -1h\n",
+		"ttl max":    "security:\n  default_ttl: 9999h\n",
+		"max blocks": "security:\n  max_auto_blocks_per_10m: 0\n",
+		"cidr":       "security:\n  protected_cidrs: [nope]\n",
+		"allowlist":  "security:\n  allowlist: [1.2.3.4/99]\n",
+		"mode":       "security:\n  rules:\n    r:\n      mode: yolo\n",
+		"action":     "security:\n  rules:\n    r:\n      action: nuke\n",
+		"neg":        "security:\n  rules:\n    r:\n      threshold: -1\n",
+		"rule ttl":   "security:\n  rules:\n    r:\n      ttl: 9999h\n",
+		"unknown":    "security:\n  bogus: true\n",
+	} {
+		if _, err := loader().Parse([]byte(y)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

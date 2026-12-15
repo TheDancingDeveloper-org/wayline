@@ -105,3 +105,35 @@ func TestWebhookConnectorWiring(t *testing.T) {
 		t.Fatal("secret logged")
 	}
 }
+
+func TestEnforcerConnectorWiring(t *testing.T) {
+	cfg, err := config.Loader{}.Parse([]byte("connectors:\n  fw:\n    enabled: true\n    type: enforcer\n    url: https://enforcer.example.test\n    bearer_token: enf-SECRET\n    mode: enforce\n" +
+		"  off:\n    enabled: false\n    type: enforcer\n    url: https://other.example.test\n    bearer_token: x\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	b, err := buildConnectors(cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.enforcers) != 1 || b.enforcers[0].Name() != "fw" || b.enforcers[0].Mode() != "enforce" {
+		t.Fatalf("enforcers = %+v", b.enforcers)
+	}
+	for name, y := range map[string]string{
+		"plain http": "url: http://enforcer.example.test\n    bearer_token: enf-SECRET\n",
+		"no token":   "url: https://enforcer.example.test\n",
+		"bad mode":   "url: https://enforcer.example.test\n    bearer_token: enf-SECRET\n    mode: yolo\n",
+	} {
+		bad, err := config.Loader{}.Parse([]byte("connectors:\n  fw:\n    enabled: true\n    type: enforcer\n    " + y))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := buildConnectors(bad, slog.New(slog.NewTextHandler(&logs, nil))); err == nil || strings.Contains(err.Error(), "enf-SECRET") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if strings.Contains(logs.String(), "enf-SECRET") {
+		t.Fatal("secret logged")
+	}
+}
