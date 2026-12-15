@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -347,5 +348,25 @@ func TestNetworkEstate(t *testing.T) {
 	}
 	if _, err := (Loader{}).Parse([]byte("network:\n  estate_ips: [nope]\n")); err == nil {
 		t.Fatal("bad estate ip accepted")
+	}
+}
+
+func TestEnrichPTR(t *testing.T) {
+	c, err := loader().Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Enrich.PTREnabled || c.Enrich.PTRTTL != time.Hour || c.Enrich.PTRNegTTL != 15*time.Minute {
+		t.Fatalf("defaults = %+v", c.Enrich)
+	}
+	c, err = loader().Parse([]byte("enrich:\n  ptr_enabled: false\n  ptr_ttl: 6h\n  ptr_neg_ttl: 30m\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Enrich.PTREnabled || c.Enrich.PTRTTL != 6*time.Hour || c.Enrich.PTRNegTTL != 30*time.Minute {
+		t.Fatalf("parsed = %+v", c.Enrich)
+	}
+	if _, err := loader().Parse([]byte("enrich:\n  ptr_ttl: nope\n")); err == nil {
+		t.Fatal("bad ptr_ttl accepted")
 	}
 }

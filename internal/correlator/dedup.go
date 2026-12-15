@@ -28,6 +28,8 @@ type DedupFlow struct {
 	Bucket      time.Time      `json:"bucket"`
 	SrcIP       string         `json:"src_ip"`
 	DstIP       string         `json:"dst_ip"`
+	SrcHost     string         `json:"src_host,omitempty"`
+	DstHost     string         `json:"dst_host,omitempty"`
 	SrcPort     int            `json:"src_port,omitempty"`
 	DstPort     int            `json:"dst_port,omitempty"`
 	Protocol    string         `json:"protocol"`

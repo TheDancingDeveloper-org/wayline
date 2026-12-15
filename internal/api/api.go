@@ -15,6 +15,7 @@ import (
 
 	"github.com/TheDancingDeveloper-org/wayline/internal/config"
 	"github.com/TheDancingDeveloper-org/wayline/internal/correlator"
+	"github.com/TheDancingDeveloper-org/wayline/internal/enrich"
 	"github.com/TheDancingDeveloper-org/wayline/internal/model"
 	"github.com/TheDancingDeveloper-org/wayline/internal/security"
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
@@ -35,6 +36,9 @@ type Options struct {
 	// Security serves /api/v1/security/*. Nil builds a read-mostly service
 	// (no enforcers, detector off) when the store supports security.
 	Security *security.Service
+	// PTR resolves reverse-DNS names for addresses in responses. Nil serves
+	// no PTR names.
+	PTR *enrich.PTR
 }
 
 // Server serves the API.
@@ -47,11 +51,12 @@ type Server struct {
 	operatorDigest []byte
 	sec            *security.Service
 	secStore       plugin.SecurityStore
+	ptrCache       *enrich.PTR
 }
 
 // New builds a Server.
 func New(o Options) *Server {
-	s := &Server{cfg: o.Config, store: o.Store, log: o.Logger, ui: o.UI, now: o.Now}
+	s := &Server{cfg: o.Config, store: o.Store, log: o.Logger, ui: o.UI, now: o.Now, ptrCache: o.PTR}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -231,6 +236,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.ptr().overview(r.Context(), &o)
 	writeJSON(w, http.StatusOK, o)
 }
 
@@ -293,13 +299,16 @@ func (s *Server) flows(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	ptr := s.ptr()
 	if !dedup {
+		ptr.flows(r.Context(), fs)
 		writeJSON(w, http.StatusOK, map[string]any{"flows": fs})
 		return
 	}
 	// The estate view merges flows seen by several observers; the
 	// per-observer views stay in each flow and in the totals.
 	ds := correlator.DeduplicateFlows(fs, correlator.DefaultDedupBucket)
+	ptr.dedup(r.Context(), ds)
 	writeJSON(w, http.StatusOK, map[string]any{"flows": ds, "observer_totals": correlator.ObserverTotals(ds)})
 }
 
@@ -370,6 +379,7 @@ func (s *Server) trafficMap(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.ptr().mapNodes(r.Context(), &m)
 	writeJSON(w, http.StatusOK, m)
 }
 

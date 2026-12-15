@@ -86,13 +86,15 @@ type MapVPN struct {
 
 // MapNode is one entity on the traffic map.
 type MapNode struct {
-	ID          string            `json:"id"`
-	Kind        string            `json:"kind"`
-	Name        string            `json:"name"`
-	Source      string            `json:"source,omitempty"`
-	ZoneID      string            `json:"zone_id,omitempty"`
-	Tier        MapTier           `json:"tier"`
-	IPs         []string          `json:"ips"`
+	ID     string   `json:"id"`
+	Kind   string   `json:"kind"`
+	Name   string   `json:"name"`
+	Source string   `json:"source,omitempty"`
+	ZoneID string   `json:"zone_id,omitempty"`
+	Tier   MapTier  `json:"tier"`
+	IPs    []string `json:"ips"`
+	// Hostname is a reverse-DNS name for an address node with no richer name.
+	Hostname    string            `json:"hostname,omitempty"`
 	Labels      map[string]string `json:"labels"`
 	Metrics     MapMetrics        `json:"metrics"`
 	HostMetrics *MapHostMetrics   `json:"host_metrics,omitempty"`
