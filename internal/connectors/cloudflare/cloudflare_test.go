@@ -195,3 +195,106 @@ func TestNewRequiresToken(t *testing.T) {
 		t.Fatal("want an error without api_token")
 	}
 }
+
+// autoAPI serves zones that carry an account id, with the tunnel endpoints
+// either working or answering 403.
+func autoAPI(tunnelStatus int, zonesWithAccount bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/client/v4/zones":
+			acct := ""
+			if zonesWithAccount {
+				acct = `,"account":{"id":"acct"}`
+			}
+			_, _ = io.WriteString(w, `{"success":true,"result":[{"id":"z1","name":"example.org"`+acct+`}],"result_info":{"page":1,"total_pages":1}}`)
+		case "/client/v4/accounts":
+			_, _ = io.WriteString(w, `{"success":true,"result":[{"id":"acct"}],"result_info":{"page":1,"total_pages":1}}`)
+		case "/client/v4/zones/z1/dns_records":
+			_, _ = io.WriteString(w, `{"success":true,"result":[{"id":"r1","type":"A","name":"www.example.org","content":"203.0.113.10"},
+				{"id":"r2","type":"CNAME","name":"app.example.org","content":"6f1c2a.cfargotunnel.com"}],"result_info":{"page":1,"total_pages":1}}`)
+		case "/client/v4/accounts/acct/cfd_tunnel":
+			if tunnelStatus != http.StatusOK {
+				w.WriteHeader(tunnelStatus)
+				_, _ = io.WriteString(w, `{"success":false}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"success":true,"result":[{"id":"6F1C2A","name":"home","status":"healthy"}],"result_info":{"page":1,"total_pages":1}}`)
+		case "/client/v4/accounts/acct/cfd_tunnel/6F1C2A/configurations":
+			_, _ = io.WriteString(w, `{"success":true,"result":{"config":{"ingress":[{"hostname":"app.example.org","service":"http://10.0.0.5:8080"}]}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func autoConnector(t *testing.T, srv *httptest.Server) *Connector {
+	t.Helper()
+	cfg := config.Connector{Enabled: true,
+		Settings: map[string]string{"api_base": srv.URL + "/client/v4"},
+		Secrets:  map[string]config.Secret{"api_token": config.NewSecret(token)}}
+	c, err := New("cloudflare", cfg, WithHTTPClient(srv.Client()), WithClock(func() time.Time { return now }),
+		WithSleeper(func(context.Context, time.Duration) error { return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func hasEdge(t plugin.Topology, kind, from, to string) bool {
+	for _, e := range t.Edges {
+		if e.Kind == kind && e.FromEntityID == from && e.ToEntityID == to {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTunnelsAutoDiscoverAccountFromZones(t *testing.T) {
+	srv := httptest.NewServer(autoAPI(http.StatusOK, true))
+	defer srv.Close()
+	topo, err := autoConnector(t, srv).Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasEdge(topo, "cloudflare_tunnel", "domain:app.example.org", "upstream:10.0.0.5:8080") {
+		t.Errorf("tunnel ingress not imported without account_id: %+v", topo.Edges)
+	}
+}
+
+func TestTunnelsAutoDiscoverAccountFromAccountsEndpoint(t *testing.T) {
+	srv := httptest.NewServer(autoAPI(http.StatusOK, false))
+	defer srv.Close()
+	topo, err := autoConnector(t, srv).Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasEdge(topo, "cloudflare_tunnel", "domain:app.example.org", "upstream:10.0.0.5:8080") {
+		t.Errorf("tunnel ingress not imported via /accounts: %+v", topo.Edges)
+	}
+}
+
+func TestAutoDiscoveredTunnelForbiddenKeepsDNS(t *testing.T) {
+	srv := httptest.NewServer(autoAPI(http.StatusForbidden, true))
+	defer srv.Close()
+	topo, err := autoConnector(t, srv).Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("403 on auto-discovered tunnels must not fail the sync: %v", err)
+	}
+	if !hasEdge(topo, "cloudflare_dns", "domain:www.example.org", "ip:203.0.113.10") {
+		t.Errorf("DNS records lost: %+v", topo.Edges)
+	}
+	if hasEdge(topo, "cloudflare_tunnel", "domain:app.example.org", "upstream:10.0.0.5:8080") {
+		t.Error("no tunnel edge expected when listing is forbidden")
+	}
+}
+
+func TestExplicitAccountTunnelForbiddenFails(t *testing.T) {
+	srv := httptest.NewServer(autoAPI(http.StatusForbidden, true))
+	defer srv.Close()
+	var sleeps []time.Duration
+	c := newConnector(t, srv, &sleeps)
+	if _, err := c.Fetch(context.Background()); err == nil {
+		t.Fatal("explicit account_id with forbidden tunnels should fail loudly")
+	}
+}
