@@ -167,6 +167,42 @@ func TestDetectPortScans(t *testing.T) {
 	}
 }
 
+func TestDetectPortScansIgnoresReturnFlows(t *testing.T) {
+	r := rule(RulePortScanBurst)
+	at := t0.Add(-time.Minute)
+	from, to := t0.Add(-5*time.Minute), t0
+	fl := func(src string, sp int, dst string, dp int) plugin.FlowEvent {
+		return plugin.FlowEvent{Time: at, Observer: "fw", SrcIP: src, DstIP: dst, SrcPort: sp, DstPort: dp, Protocol: "tcp"}
+	}
+	var fs []plugin.FlowEvent
+	for i := 0; i < 25; i++ { // HTTPS replies to 25 ephemeral LAN ports
+		fs = append(fs, fl("142.251.175.109", 443, "192.168.1.20", 32768+i))
+		fs = append(fs, fl("142.251.175.110", 0, "192.168.1.20", 40000+i)) // collector zeroed src port
+	}
+	for i := 0; i < 20; i++ { // replies to our own outbound flows on non-ephemeral ports
+		fs = append(fs, fl("192.168.1.30", 2000+i, "198.51.100.7", 51820))
+		fs = append(fs, fl("198.51.100.7", 51820, "192.168.1.30", 2000+i))
+		fs = append(fs, fl("192.168.1.31", 3000+i, "198.51.100.8", 9000))
+		fs = append(fs, fl("198.51.100.8", 0, "192.168.1.31", 3000+i))
+	}
+	if got := DetectPortScans(r, fs, from, to); len(got) != 0 {
+		t.Fatalf("return flows fired: %+v", got)
+	}
+
+	// Real scanners still fire.
+	services := []int{21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 993, 3306, 3389, 5432, 8080}
+	for _, p := range services {
+		fs = append(fs, fl("203.0.113.60", 54321, "192.168.1.20", p))
+	}
+	for i := 0; i < 15; i++ { // high ports from an ephemeral source, no outbound match
+		fs = append(fs, fl("203.0.113.61", 50000, "192.168.1.20", 33000+i))
+	}
+	got := DetectPortScans(r, fs, from, to)
+	if len(got) != 2 || got[0].Target != "203.0.113.60" || got[1].Target != "203.0.113.61" || got[0].Hits != 15 || got[1].Hits != 15 {
+		t.Fatalf("findings = %+v", got)
+	}
+}
+
 func TestDetectObserveRecordsOnly(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, enabledCfg(), "enforce")
