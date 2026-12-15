@@ -203,6 +203,39 @@ func TestDetectPortScansIgnoresReturnFlows(t *testing.T) {
 	}
 }
 
+func TestDetectPortScansNATReturnAndBulk(t *testing.T) {
+	r := rule(RulePortScanBurst)
+	at := t0.Add(-time.Minute)
+	from, to := t0.Add(-5*time.Minute), t0
+	fl := func(src string, sp int, dst string, dp int, bytes, pkts int64) plugin.FlowEvent {
+		return plugin.FlowEvent{Time: at, Observer: "fw", SrcIP: src, DstIP: dst, SrcPort: sp, DstPort: dp, Protocol: "tcp", Bytes: bytes, Packets: pkts}
+	}
+	var fs []plugin.FlowEvent
+	for _, sp := range []int{563, 443, 587} { // FreeBSD NAT returns in 1024..32767
+		for j := 0; j < 30; j++ {
+			fs = append(fs, fl("198.51.100.20", sp, "192.168.1.216", 1024+j*500, 60, 1))
+		}
+	}
+	for i := 0; i < 30; i++ { // distinct servers so each source is checked alone
+		fs = append(fs, fl("198.51.100.21", 563, "192.168.1.216", 2000+i, 1500, 1))
+	}
+	for i := 0; i < 25; i++ { // bulk flows from an ephemeral source
+		fs = append(fs, fl("203.0.113.70", 50000, "192.168.1.20", 20+i, 5_000_000, 4000))
+		fs = append(fs, fl("203.0.113.71", 50000, "192.168.1.20", 20+i, 20000, 0))
+	}
+	if got := DetectPortScans(r, fs, from, to, nil); len(got) != 0 {
+		t.Fatalf("false positives: %+v", got)
+	}
+	services := []int{22, 23, 25, 53, 80, 110, 143, 443, 445, 993, 3306, 3389, 5432, 6379, 8080, 8443, 9200, 11211, 27017, 5900}
+	for _, p := range services {
+		fs = append(fs, fl("203.0.113.72", 54321, "192.168.1.20", p, 44, 1))
+	}
+	got := DetectPortScans(r, fs, from, to, nil)
+	if len(got) != 1 || got[0].Target != "203.0.113.72" || got[0].Hits != 20 {
+		t.Fatalf("findings = %+v", got)
+	}
+}
+
 func TestDetectObserveRecordsOnly(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, enabledCfg(), "enforce")
