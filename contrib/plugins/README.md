@@ -1,6 +1,6 @@
 # Contrib plugins
 
-Three standalone Wayline plugins built only on `pkg/pluginsdk`. None of them
+Five standalone Wayline plugins built only on `pkg/pluginsdk`. None of them
 changes Wayline core, and none carries a hostname, address or secret: every
 endpoint and token comes from the environment. Each is its own `main` package:
 
@@ -86,3 +86,124 @@ PLUGIN_BEARER_TOKEN_ENV=EGRESSY_HOOK_TOKEN LISTEN=127.0.0.1:9102 ./bin/egressy
 
 `EGRESSY_TOKEN_FILE` / `EGRESSY_TOKEN_ENV` supply an optional bearer token for
 Egressy itself; `EGRESSY_TTL` (15s) caches the status.
+
+## k8s: Kubernetes / k3s discovery
+
+Kubernetes and k3s discovery is an external plugin, not part of Wayline core.
+It talks to the Kubernetes REST API with the standard library only (no
+`client-go`) and is strictly read-only: it lists `nodes`, `pods`, `services`,
+`endpointslices` and `ingresses`, and never reads Secrets.
+
+It emits pod and service entities (`k8s:<cluster>:pod:<ns>/<name>`,
+`k8s:<cluster>:svc:<ns>/<name>`), `domain:<host>` entities for ingress hosts,
+address bindings (pod IP at priority 65; ClusterIP and LoadBalancer IPs at 60)
+and declared route edges: `k8s_ingress` (domain to service, `https` when a TLS
+block covers the host) and `k8s_service` (service to pod, from EndpointSlices).
+Pods with `hostNetwork: true` are not bound, so a node's IP stays on its host
+entity; headless services (`clusterIP: None`) get no binding. `POST /enrich`
+adds `annotation.k8s_cluster`, `k8s_namespace`, `k8s_node`, `k8s_workload`,
+`k8s_service` and `k8s_ingress_class`. EndpointSlices and Ingresses are
+optional: a 403 or 404 on them is tolerated.
+
+Push mode (`WAYLINE_URL` set; registers as `k8s`, kind `topology`, capabilities
+`entities` and `routes`):
+
+```sh
+WAYLINE_URL=https://wayline.example.test \
+WAYLINE_PLUGIN_TOKEN_FILE=/run/secrets/wayline-plugin-token \
+K8S_CLUSTER_NAME=estate ./bin/k8s
+```
+
+Pull-webhook mode (no `WAYLINE_URL`; `LISTEN` defaults to `127.0.0.1:9103`):
+
+```sh
+K8S_API_URL=https://k8s.example.test:6443 K8S_TOKEN_FILE=/run/secrets/k8s-token \
+K8S_CA_FILE=/run/secrets/k8s-ca.crt PLUGIN_BEARER_TOKEN_ENV=K8S_HOOK_TOKEN ./bin/k8s
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `K8S_API_URL` | API server URL. Empty in a pod: use `KUBERNETES_SERVICE_HOST`/`_PORT` |
+| `K8S_TOKEN_FILE` / `K8S_TOKEN_ENV` | bearer token file, or the variable holding it. In a pod the ServiceAccount token is read, and re-read on every request so projected-token rotation works |
+| `K8S_CA_FILE` | CA bundle (in a pod: the ServiceAccount `ca.crt`) |
+| `K8S_INSECURE_SKIP_VERIFY` | skip TLS verification (default `false`) |
+| `K8S_CLUSTER_NAME` | cluster name in entity ids (default `default`) |
+| `K8S_NAMESPACES` / `K8S_EXCLUDE_NAMESPACES` | comma-separated allowlist / denylist |
+| `K8S_TTL` | webhook cache lifetime (default `30s`) |
+| `K8S_INTERVAL` | push interval (default `60s`) |
+
+Minimal read-only RBAC. It grants no access to Secrets:
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: wayline-plugin-k8s, namespace: wayline}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: wayline-plugin-k8s}
+rules:
+  - apiGroups: [""]
+    resources: [nodes, pods, services]
+    verbs: [get, list]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: wayline-plugin-k8s}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wayline-plugin-k8s}
+subjects:
+  - {kind: ServiceAccount, name: wayline-plugin-k8s, namespace: wayline}
+```
+
+## docker: Docker discovery
+
+Docker workload discovery is an external plugin, not part of Wayline core. It
+uses the standard library only and is strictly read-only and secret-safe: it
+calls `GET /containers/json` and `GET /info` and nothing else. It never
+inspects a container, so `Config.Env` is never fetched, and it exports only
+these labels: `com.docker.compose.project`, `com.docker.compose.service`,
+`org.opencontainers.image.title` and `org.opencontainers.image.version`.
+
+It emits `docker:<host>:<name>` container entities, address bindings for every
+bridge or overlay IP (priority 60; `network_mode: host` and empty IPs are
+skipped so host IPs stay on the host) and `docker_publish` route edges from
+`host:<host>` for published ports. Wayline creates the `host:<host>` node when
+no entity of that name exists. `POST /enrich` adds `annotation.docker_host`,
+`docker_image`, `docker_state`, `docker_compose_project` and
+`docker_compose_service`, matching by container IP, name or 12-character id.
+
+Push mode suits a remote Docker host (`WAYLINE_URL` set; registers as
+`docker-<host>`, kind `topology`):
+
+```sh
+WAYLINE_URL=https://wayline.example.test \
+WAYLINE_PLUGIN_TOKEN_FILE=/run/secrets/wayline-plugin-token ./bin/docker
+```
+
+Pull-webhook mode (no `WAYLINE_URL`; `LISTEN` defaults to `127.0.0.1:9104`):
+
+```sh
+PLUGIN_BEARER_TOKEN_ENV=DOCKER_HOOK_TOKEN ./bin/docker
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `DOCKER_HOST` | `unix:///var/run/docker.sock` (default) or an `http(s)://` read-only socket proxy |
+| `DOCKER_CA_FILE`, `DOCKER_INSECURE_SKIP_VERIFY` | TLS settings for an `https://` proxy |
+| `DOCKER_TOKEN_FILE` / `DOCKER_TOKEN_ENV` | bearer token for the proxy |
+| `DOCKER_HOST_NAME` | host name override (default: `/info` `Name`, then the OS host name) |
+| `DOCKER_INCLUDE_STOPPED` | also list stopped containers (default `false`) |
+| `DOCKER_TTL` / `DOCKER_INTERVAL` | webhook cache (`30s`) / push interval (`60s`) |
+
+Access to the socket: mounting `/var/run/docker.sock` or joining the `docker`
+group is root-equivalent on the host, even though this plugin only issues two
+GET requests. Prefer a read-only socket proxy that allows only
+`GET /containers/json` and `GET /info`, for example a Tecnativa
+`docker-socket-proxy` with `CONTAINERS=1 INFO=1` and every write and
+`POST=0`, and point `DOCKER_HOST` at it. Run the plugin as a non-root user.
