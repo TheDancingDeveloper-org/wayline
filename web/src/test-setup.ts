@@ -26,3 +26,13 @@ class RO {
   disconnect() {}
 }
 globalThis.ResizeObserver ??= RO as unknown as typeof ResizeObserver;
+
+// React Flow reads CSS transforms through DOMMatrixReadOnly; jsdom lacks it.
+class DOMMatrixRO {
+  readonly m22: number;
+  constructor(transform?: string) {
+    const scale = /scale\(([0-9.]+)\)/.exec(transform ?? "")?.[1];
+    this.m22 = scale === undefined ? 1 : Number(scale);
+  }
+}
+globalThis.DOMMatrixReadOnly ??= DOMMatrixRO as unknown as typeof DOMMatrixReadOnly;

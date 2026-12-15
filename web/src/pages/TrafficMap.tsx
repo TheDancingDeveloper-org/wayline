@@ -1,389 +1,210 @@
 import { Badge, Button, Drawer, EmptyState, Input, PageHeader } from "@braedonsaunders/appkit-ui";
-import { Maximize2, ZoomIn, ZoomOut } from "lucide-react";
-import { useMemo, useState } from "react";
-import { api, isDedup } from "../api";
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  MarkerType,
+  MiniMap,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Edge,
+  type Node,
+} from "@xyflow/react";
+import { ExternalLink, Maximize2, Search, ShieldAlert, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { api } from "../api";
 import { Async } from "../components/Async";
+import { safeHttpUrl } from "../components/EntityAnnotations";
+import {
+  LaneHeader,
+  MapNodeCard,
+  nodeStatus,
+  type LaneFlowNode,
+  type MapFlowNode,
+} from "../components/map/MapNodeCard";
 import { RangeSelect } from "../components/RangeSelect";
-import { bps, bytes, num, pct, rate, rangeSeconds, time } from "../format";
+import {
+  connectedRoute,
+  edgeRoute,
+  HEADER_HEIGHT,
+  layoutMap,
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  TIERS,
+} from "../components/map/layout";
+import { TrafficEdge, edgeLayer, type EdgeLayer, type TrafficFlowEdge } from "../components/map/TrafficEdge";
+import { bps, bytes, num, pct, rangeSeconds, rate, time } from "../format";
 import { useLoad } from "../hooks";
-import type {
-  DedupFlow,
-  DomainSummary,
-  EntitiesResponse,
-  Entity,
-  RangeKey,
-  RequestTrace,
-} from "../types";
+import type { MapEdge, MapNode, MapResponse, MapTier, RangeKey, RequestTrace } from "../types";
 
-/** Left-to-right tiers of the estate's request and flow graph. */
-export const TIERS = [
-  { id: 0, label: "Domains (Cloudflare)" },
-  { id: 1, label: "Tunnels / Edge proxies" },
-  { id: 2, label: "Hosts / Tailscale" },
-  { id: 3, label: "LAN devices / Upstreams" },
-] as const;
+export const INTERNET_ID = "internet:wan";
 
-/** Which column an entity belongs in. */
-export function tierOf(e: Entity): number {
-  switch (e.kind) {
-    case "domain":
-      return 0;
-    case "tunnel":
-    case "proxy":
-    case "load_balancer":
-    case "gateway":
-      return 1;
-    case "device":
-    case "service":
-      return 3;
-    default:
-      // Hosts on the edge or the overlay face the internet; the rest are upstreams.
-      return e.zone_id === "edge" || e.zone_id === "overlay" || e.source === "tailscale" ? 2 : 3;
-  }
+export type Scope = "active" | "connected" | "all";
+
+export interface ViewOptions {
+  scope: Scope;
+  search: string;
+  hiddenLayers: ReadonlySet<EdgeLayer>;
+  hiddenTiers: ReadonlySet<MapTier>;
 }
 
-export interface Metrics {
-  requests: number;
-  errors5xx: number;
-  bytes: number;
-  /** requests is exact (domain summary) rather than a count of sampled traces. */
-  exact: boolean;
-}
-
-export interface MapNode {
-  id: string;
-  entity: Entity;
-  tier: number;
-  metrics: Metrics;
-}
-
-export interface MapEdge {
-  id: string;
-  from: string;
-  to: string;
-  kind: string;
-  /** Declared in topology (true) or only seen as a flow (false). */
-  declared: boolean;
-  metrics: Metrics;
-  flows: number;
-}
-
-export interface Graph {
+export interface View {
   nodes: MapNode[];
   edges: MapEdge[];
-  /** Flows with an endpoint outside the known entities (internet, unknown). */
-  externalFlows: number;
+  /** Search matched nothing. */
+  noMatch: boolean;
 }
 
-const hopIndex = (t: RequestTrace, id: string) => t.hops.findIndex((h) => h.entity_id === id);
-const is5xx = (s?: number) => (s ?? 0) >= 500;
+const touchesInternet = (e: MapEdge) => e.from === INTERNET_ID || e.to === INTERNET_ID;
 
-/** Traces that pass through an entity. */
-export function tracesThrough(traces: RequestTrace[], id: string): RequestTrace[] {
-  return traces.filter((t) => hopIndex(t, id) >= 0);
+/** Whether a node belongs in the Active scope: traffic, a live agent or a VPN client. */
+export const inActiveScope = (n: MapNode) => n.active || n.host_metrics !== undefined || n.vpn !== undefined;
+
+export function matchesSearch(n: MapNode, q: string): boolean {
+  const s = q.trim().toLowerCase();
+  if (!s) return true;
+  const hay = [n.id, n.name, n.kind, n.source ?? "", ...n.ips, n.labels.hostname ?? "", n.labels.fqdn ?? ""];
+  return hay.some((h) => h.toLowerCase().includes(s));
 }
 
-/** Traces that reach `to` after `from`; a skipped hop (a tunnel) does not break the match. */
-export function tracesBetween(traces: RequestTrace[], from: string, to: string): RequestTrace[] {
-  return traces.filter((t) => {
-    const a = hopIndex(t, from);
-    const b = hopIndex(t, to);
-    return a >= 0 && b > a;
-  });
+/** Edges that survive the layer pills. */
+function layerEdges(m: MapResponse, hidden: ReadonlySet<EdgeLayer>): MapEdge[] {
+  return m.edges.filter((e) => !hidden.has(edgeLayer(e)) && !(hidden.has("internet") && touchesInternet(e)));
 }
 
-function traceMetrics(ts: RequestTrace[], id: string): Pick<Metrics, "requests" | "errors5xx"> {
+/** Counts per scope, before search, with the current tier and layer filters. */
+export function scopeCounts(m: MapResponse, o: Omit<ViewOptions, "scope" | "search">): Record<Scope, number> {
+  const edges = layerEdges(m, o.hiddenLayers);
+  const nodes = m.nodes.filter((n) => !o.hiddenTiers.has(n.tier) && !(o.hiddenLayers.has("internet") && n.id === INTERNET_ID));
+  const linked = new Set(edges.flatMap((e) => [e.from, e.to]));
   return {
-    requests: ts.length,
-    errors5xx: ts.filter((t) => is5xx(t.hops[hopIndex(t, id)]?.status)).length,
+    active: nodes.filter(inActiveScope).length,
+    connected: nodes.filter((n) => linked.has(n.id)).length,
+    all: nodes.length,
   };
 }
 
-/** Joins topology, per-domain counters, stitched traces and merged flows into one graph. */
-export function buildGraph(
-  topo: EntitiesResponse,
-  domains: DomainSummary[],
-  traces: RequestTrace[],
-  flows: DedupFlow[],
-): Graph {
-  const byIp = new Map<string, Entity>();
-  for (const e of topo.entities) if (e.labels?.ip) byIp.set(e.labels.ip, e);
-  const domainByHost = new Map(domains.map((d) => [d.host, d]));
-  const tierById = new Map(topo.entities.map((e) => [e.id, tierOf(e)]));
+/** Applies layers, tiers, scope and search (route isolation) to the map. */
+export function viewOf(m: MapResponse, o: ViewOptions): View {
+  let edges = layerEdges(m, o.hiddenLayers);
+  let nodes = m.nodes.filter((n) => !o.hiddenTiers.has(n.tier) && !(o.hiddenLayers.has("internet") && n.id === INTERNET_ID));
+  const linked = new Set(edges.flatMap((e) => [e.from, e.to]));
+  if (o.scope === "active") nodes = nodes.filter(inActiveScope);
+  else if (o.scope === "connected") nodes = nodes.filter((n) => linked.has(n.id));
+  let ids = new Set(nodes.map((n) => n.id));
+  edges = edges.filter((e) => ids.has(e.from) && ids.has(e.to));
 
-  const flowBytes = new Map<string, number>(); // entity id -> bytes
-  const pairs = new Map<string, { from: string; to: string; bytes: number; flows: number }>();
-  let externalFlows = 0;
-  for (const f of flows) {
-    const a = byIp.get(f.src_ip);
-    const b = byIp.get(f.dst_ip);
-    if (!a || !b) {
-      externalFlows++;
-      if (a) flowBytes.set(a.id, (flowBytes.get(a.id) ?? 0) + f.bytes);
-      if (b) flowBytes.set(b.id, (flowBytes.get(b.id) ?? 0) + f.bytes);
-      continue;
-    }
-    for (const e of [a, b]) flowBytes.set(e.id, (flowBytes.get(e.id) ?? 0) + f.bytes);
-    // Orient left to right; a flow inside one tier has no place in a layered map.
-    const [from, to] = (tierById.get(a.id) ?? 0) <= (tierById.get(b.id) ?? 0) ? [a, b] : [b, a];
-    if (tierById.get(from.id) === tierById.get(to.id)) continue;
-    const k = `${from.id}>${to.id}`;
-    const p = pairs.get(k) ?? { from: from.id, to: to.id, bytes: 0, flows: 0 };
-    p.bytes += f.bytes;
-    p.flows += 1;
-    pairs.set(k, p);
+  let noMatch = false;
+  if (o.search.trim()) {
+    const hits = nodes.filter((n) => matchesSearch(n, o.search)).map((n) => n.id);
+    noMatch = hits.length === 0;
+    const route = connectedRoute(hits, edges);
+    nodes = nodes.filter((n) => route.has(n.id));
+    ids = new Set(nodes.map((n) => n.id));
+    edges = edges.filter((e) => ids.has(e.from) && ids.has(e.to));
   }
+  return { nodes, edges, noMatch };
+}
 
-  const nodes: MapNode[] = topo.entities.map((entity) => {
-    const d = entity.kind === "domain" ? domainByHost.get(entity.name) : undefined;
-    const ts = traceMetrics(tracesThrough(traces, entity.id), entity.id);
-    return {
-      id: entity.id,
-      entity,
-      tier: tierOf(entity),
-      metrics: d
-        ? { requests: d.requests, errors5xx: d.status_5xx, bytes: d.bytes, exact: true }
-        : { ...ts, bytes: flowBytes.get(entity.id) ?? 0, exact: false },
-    };
+/** The map nodes a stitched trace passes through, in order. */
+export function tracePath(t: RequestTrace, nodes: MapNode[]): string[] {
+  const ids = new Set(nodes.map((n) => n.id));
+  const byName = new Map(nodes.map((n) => [n.name.toLowerCase(), n.id]));
+  const path: string[] = [];
+  const push = (id: string | undefined) => {
+    if (id && ids.has(id) && path[path.length - 1] !== id) path.push(id);
+  };
+  const domain = nodes.find((n) => n.tier === "domain" && n.name.toLowerCase() === t.host.toLowerCase());
+  if (domain) push(domain.id);
+  for (const h of t.hops) {
+    if (h.entity_id && ids.has(h.entity_id)) push(h.entity_id);
+    else if (h.side !== "domain" && h.side !== "landing") push(byName.get(h.observer.toLowerCase()) ?? `observer:${h.observer.toLowerCase()}`);
+  }
+  return path;
+}
+
+export function tracesThroughNode(traces: RequestTrace[], nodes: MapNode[], id: string): RequestTrace[] {
+  return traces.filter((t) => tracePath(t, nodes).includes(id));
+}
+
+export function tracesAcrossEdge(traces: RequestTrace[], nodes: MapNode[], e: Pick<MapEdge, "from" | "to">): RequestTrace[] {
+  return traces.filter((t) => {
+    const p = tracePath(t, nodes);
+    const i = p.indexOf(e.from);
+    // Internet ingress edges carry every request to the domain.
+    if (e.from === INTERNET_ID) return p[0] === e.to;
+    return i >= 0 && p.indexOf(e.to) > i;
   });
-
-  const known = new Set(nodes.map((n) => n.id));
-  const edges: MapEdge[] = [];
-  const seen = new Set<string>();
-  for (const e of topo.edges) {
-    if (!known.has(e.from_entity_id) || !known.has(e.to_entity_id)) continue;
-    const k = `${e.from_entity_id}>${e.to_entity_id}`;
-    seen.add(k);
-    const ts = tracesBetween(traces, e.from_entity_id, e.to_entity_id);
-    const p = pairs.get(k);
-    edges.push({
-      id: e.id,
-      from: e.from_entity_id,
-      to: e.to_entity_id,
-      kind: e.kind ?? "route",
-      declared: true,
-      flows: p?.flows ?? 0,
-      metrics: { ...traceMetrics(ts, e.to_entity_id), bytes: p?.bytes ?? 0, exact: false },
-    });
-  }
-  for (const [k, p] of pairs) {
-    if (seen.has(k)) continue;
-    const ts = tracesBetween(traces, p.from, p.to);
-    edges.push({
-      id: `flow:${k}`,
-      from: p.from,
-      to: p.to,
-      kind: "flow",
-      declared: false,
-      flows: p.flows,
-      metrics: { ...traceMetrics(ts, p.to), bytes: p.bytes, exact: false },
-    });
-  }
-  return { nodes, edges, externalFlows };
 }
 
-/** Nodes upstream and downstream of every match: the whole route of a name. */
-export function routeOf(g: Graph, text: string): Set<string> | null {
-  const q = text.trim().toLowerCase();
-  if (!q) return null;
-  const hit = g.nodes.filter((n) => n.entity.name.toLowerCase().includes(q) || n.id.toLowerCase().includes(q));
-  const keep = new Set(hit.map((n) => n.id));
-  for (const dir of ["down", "up"] as const) {
-    const todo = hit.map((n) => n.id);
-    const walked = new Set(todo);
-    while (todo.length) {
-      const cur = todo.pop()!;
-      for (const e of g.edges) {
-        const next = dir === "down" ? (e.from === cur ? e.to : null) : e.to === cur ? e.from : null;
-        if (next && !walked.has(next)) {
-          walked.add(next);
-          keep.add(next);
-          todo.push(next);
-        }
-      }
-    }
-  }
-  return keep;
+type Selection = { kind: "node" | "edge"; id: string } | null;
+
+const LAYERS: { id: EdgeLayer; label: string }[] = [
+  { id: "http", label: "HTTP" },
+  { id: "flow", label: "Flows" },
+  { id: "declared", label: "DNS / Routes" },
+  { id: "internet", label: "Internet" },
+];
+
+const nodeTypes = { map: MapNodeCard, lane: LaneHeader };
+const edgeTypes = { traffic: TrafficEdge };
+
+function toggle<T>(set: ReadonlySet<T>, v: T): Set<T> {
+  const n = new Set(set);
+  if (n.has(v)) n.delete(v);
+  else n.add(v);
+  return n;
 }
 
-// ---- layout ---------------------------------------------------------------
-
-const COL_W = 250;
-const NODE_W = 190;
-const NODE_H = 44;
-const ROW_H = 64;
-const TOP = 48;
-const PAD = 20;
-
-interface Placed extends MapNode {
-  x: number;
-  y: number;
-}
-
-function layout(nodes: MapNode[]): { placed: Map<string, Placed>; width: number; height: number } {
-  const placed = new Map<string, Placed>();
-  let rows = 1;
-  for (const t of TIERS) {
-    const col = nodes.filter((n) => n.tier === t.id).sort((a, b) => a.entity.name.localeCompare(b.entity.name));
-    rows = Math.max(rows, col.length);
-    col.forEach((n, i) => placed.set(n.id, { ...n, x: PAD + t.id * COL_W, y: TOP + i * ROW_H }));
-  }
-  return { placed, width: PAD * 2 + (TIERS.length - 1) * COL_W + NODE_W, height: TOP + rows * ROW_H + PAD };
-}
-
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 2;
-const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(z * 100) / 100));
-
-type Selection = { kind: "node"; id: string } | { kind: "edge"; id: string } | null;
-
-function edgeTone(m: Metrics): string {
-  if (m.errors5xx > 0) return "stroke-destructive";
-  return m.requests > 0 || m.bytes > 0 ? "stroke-primary" : "stroke-muted-foreground";
-}
-
-function MapCanvas({
-  graph,
-  zoom,
-  selection,
-  onSelect,
-}: {
-  graph: Graph;
-  zoom: number;
-  selection: Selection;
-  onSelect: (s: Selection) => void;
-}) {
-  const { placed, width, height } = useMemo(() => layout(graph.nodes), [graph.nodes]);
-  const maxLoad = Math.max(1, ...graph.edges.map((e) => e.metrics.requests + e.flows));
-  const name = (id: string) => placed.get(id)?.entity.name ?? id;
+function Pill({ pressed, onClick, children, label }: { pressed: boolean; onClick: () => void; children: ReactNode; label?: string }) {
   return (
-    <div className="overflow-auto rounded-lg border bg-card">
-      <svg
-        role="group"
-        aria-label="Traffic map"
-        width={width * zoom}
-        height={height * zoom}
-        viewBox={`0 0 ${width} ${height}`}
-        className="block text-foreground"
-        data-testid="map-svg"
-        data-zoom={zoom}
-      >
-        {TIERS.map((t) => (
-          <text key={t.id} x={PAD + t.id * COL_W} y={24} className="fill-muted-foreground text-[11px] font-medium uppercase tracking-wide">
-            {t.label}
-          </text>
-        ))}
-        {graph.edges.map((e) => {
-          const a = placed.get(e.from);
-          const b = placed.get(e.to);
-          if (!a || !b) return null;
-          const x1 = a.x + NODE_W;
-          const y1 = a.y + NODE_H / 2;
-          const x2 = b.x;
-          const y2 = b.y + NODE_H / 2;
-          const mid = (x1 + x2) / 2;
-          const d = `M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`;
-          const load = e.metrics.requests + e.flows;
-          const active = selection?.kind === "edge" && selection.id === e.id;
-          return (
-            <g
-              key={e.id}
-              role="button"
-              tabIndex={0}
-              aria-label={`Edge ${name(e.from)} to ${name(e.to)}`}
-              aria-pressed={active}
-              data-testid="map-edge"
-              className="cursor-pointer outline-none focus-visible:[&>path:last-of-type]:stroke-ring"
-              onClick={() => onSelect({ kind: "edge", id: e.id })}
-              onKeyDown={(ev) => {
-                if (ev.key === "Enter" || ev.key === " ") {
-                  ev.preventDefault();
-                  onSelect({ kind: "edge", id: e.id });
-                }
-              }}
-            >
-              <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
-              <path
-                d={d}
-                fill="none"
-                className={edgeTone(e.metrics)}
-                strokeWidth={active ? 4 : 1.5 + (2.5 * load) / maxLoad}
-                strokeDasharray={e.declared ? undefined : "5 4"}
-                strokeLinecap="round"
-                opacity={active ? 1 : 0.75}
-              />
-            </g>
-          );
-        })}
-        {[...placed.values()].map((n) => {
-          const active = selection?.kind === "node" && selection.id === n.id;
-          const bad = n.metrics.errors5xx > 0;
-          return (
-            <g
-              key={n.id}
-              role="button"
-              tabIndex={0}
-              aria-label={`${n.entity.kind} ${n.entity.name}`}
-              aria-pressed={active}
-              data-testid="map-node"
-              data-node-id={n.id}
-              transform={`translate(${n.x},${n.y})`}
-              className="cursor-pointer outline-none focus-visible:[&>rect]:stroke-ring"
-              onClick={() => onSelect({ kind: "node", id: n.id })}
-              onKeyDown={(ev) => {
-                if (ev.key === "Enter" || ev.key === " ") {
-                  ev.preventDefault();
-                  onSelect({ kind: "node", id: n.id });
-                }
-              }}
-            >
-              <rect
-                width={NODE_W}
-                height={NODE_H}
-                rx={8}
-                className={`fill-background ${active ? "stroke-primary" : bad ? "stroke-destructive" : "stroke-border"}`}
-                strokeWidth={active ? 2.5 : 1.5}
-              />
-              <text x={12} y={19} className="fill-foreground text-[13px] font-medium">
-                {n.entity.name.length > 24 ? `${n.entity.name.slice(0, 23)}…` : n.entity.name}
-              </text>
-              <text x={12} y={34} className="fill-muted-foreground text-[11px]">
-                {n.entity.kind}
-                {n.metrics.requests > 0 ? ` · ${num(n.metrics.requests)} req` : ""}
-                {bad ? ` · ${num(n.metrics.errors5xx)} 5xx` : ""}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
-    </div>
+    <Button size="sm" variant={pressed ? "default" : "outline"} aria-pressed={pressed} aria-label={label} onClick={onClick}>
+      {children}
+    </Button>
   );
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-lg border p-3">
+    <div className="rounded-lg border border-[rgb(var(--ch-border))] bg-[rgb(var(--ch-surface))] p-2">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="text-lg font-semibold">{value}</dd>
+      <dd className="text-sm font-semibold tabular-nums">{value}</dd>
     </div>
   );
 }
 
-function MetricGrid({ m, range, flows }: { m: Metrics; range: RangeKey; flows?: number }) {
+function MetricGrid({ m, range }: { m: { requests: number; errors_5xx: number; bytes: number; flows: number; packets: number }; range: RangeKey }) {
   const secs = rangeSeconds[range];
-  const label = m.exact ? "Requests" : "Traced requests";
   return (
-    <dl className="grid grid-cols-2 gap-2" aria-label="Metrics">
-      <Stat label={label} value={num(m.requests)} />
-      <Stat label="Requests / s" value={rate(m.requests / secs)} />
-      <Stat label="5xx" value={num(m.errors5xx)} />
-      <Stat label="Error rate" value={m.requests > 0 ? pct((100 * m.errors5xx) / m.requests) : "–"} />
+    <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Metrics">
+      <Stat label="Requests" value={num(m.requests)} />
+      <Stat label="Req/s" value={rate(m.requests / secs)} />
+      <Stat label="5xx" value={num(m.errors_5xx)} />
+      <Stat label="Error rate" value={m.requests > 0 ? pct((100 * m.errors_5xx) / m.requests) : "–"} />
       <Stat label="Bytes" value={bytes(m.bytes)} />
       <Stat label="Throughput" value={bps(m.bytes / secs)} />
-      {flows !== undefined && <Stat label="Flows" value={num(flows)} />}
+      <Stat label="Flows" value={num(m.flows)} />
+      <Stat label="Packets" value={num(m.packets)} />
     </dl>
   );
 }
+
+function VpnBadge({ n }: { n: MapNode }) {
+  if (!n.vpn) return null;
+  const bad = n.vpn.compliance === "non_compliant";
+  return (
+    <Badge variant={bad ? "destructive" : "success"}>
+      <span className="inline-flex items-center gap-1">
+        {bad ? <ShieldAlert size={12} aria-hidden /> : <ShieldCheck size={12} aria-hidden />}
+        {bad ? "non-compliant" : (n.vpn.compliance ?? "vpn")}
+      </span>
+    </Badge>
+  );
+}
+
+const joinLabel: Record<string, string> = { cf_ray: "CF-Ray", request_id: "X-Request-Id", heuristic: "heuristic", declared: "declared" };
 
 function statusVariant(s?: number): "success" | "warning" | "destructive" | "secondary" {
   if (!s) return "secondary";
@@ -392,242 +213,490 @@ function statusVariant(s?: number): "success" | "warning" | "destructive" | "sec
   return "success";
 }
 
-function TraceList({ traces, names }: { traces: RequestTrace[]; names: Map<string, string> }) {
-  if (traces.length === 0) {
-    return <p className="text-sm text-muted-foreground">No stitched traces cross this in the selected range.</p>;
-  }
+/** Recent stitched traces, fetched when the drawer opens. */
+function TraceSection({ range, pick, names }: { range: RangeKey; pick: (ts: RequestTrace[]) => RequestTrace[]; names: Map<string, string> }) {
+  const state = useLoad(() => api.traces(range), [range]);
   return (
-    <ul className="flex flex-col gap-2" aria-label="Recent traces">
-      {traces.slice(0, 8).map((t) => {
-        const last = t.hops[t.hops.length - 1];
-        return (
-          <li key={t.id} className="rounded-lg border p-2 text-sm" data-testid="map-trace">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-medium">
-                {t.host}
-                <span className="text-muted-foreground">{t.path}</span>
-              </span>
-              {last?.status ? <Badge variant={statusVariant(last.status)}>{last.status}</Badge> : null}
-            </div>
-            <div className="mt-1 text-xs text-muted-foreground">
-              {t.hops.map((h) => (h.entity_id ? (names.get(h.entity_id) ?? h.entity_id) : h.observer)).join(" → ")}
-              {t.hops[0] ? ` · ${time(t.hops[0].time)}` : ""}
-            </div>
-          </li>
-        );
-      })}
-    </ul>
+    <section className="flex flex-col gap-2" aria-label="Recent traces">
+      <h3 className="text-sm font-medium">Recent traces</h3>
+      <Async state={state}>
+        {({ traces }) => {
+          const ts = pick(traces).slice(0, 8);
+          if (ts.length === 0) return <p className="text-sm text-muted-foreground">No stitched traces cross this in the selected range.</p>;
+          return (
+            <ul className="flex flex-col gap-2">
+              {ts.map((t) => {
+                const last = t.hops[t.hops.length - 1];
+                return (
+                  <li key={t.id} className="rounded-lg border border-[rgb(var(--ch-border))] p-2 text-sm" data-testid="map-trace">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium">
+                        {t.host}
+                        <span className="text-muted-foreground">{t.path}</span>
+                      </span>
+                      {last?.status ? <Badge variant={statusVariant(last.status)}>{last.status}</Badge> : null}
+                    </div>
+                    <ol className="mt-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                      {t.hops.map((h, i) => (
+                        <li key={i} className="inline-flex items-center gap-1">
+                          {i > 0 && <span aria-hidden>→</span>}
+                          <span>{h.entity_id ? (names.get(h.entity_id) ?? h.entity_id) : h.observer}</span>
+                          {h.joined_by === "cf_ray" && (
+                            <Badge variant="outline" data-testid="cf-ray-badge">
+                              CF-Ray
+                            </Badge>
+                          )}
+                          {h.joined_by && h.joined_by !== "cf_ray" && <span className="opacity-70">({joinLabel[h.joined_by] ?? h.joined_by})</span>}
+                        </li>
+                      ))}
+                    </ol>
+                    {t.hops[0] && <div className="mt-0.5 text-[11px] text-muted-foreground">{time(t.hops[0].time)}</div>}
+                  </li>
+                );
+              })}
+            </ul>
+          );
+        }}
+      </Async>
+    </section>
   );
 }
 
-function Detail({
-  graph,
-  traces,
-  selection,
-  range,
-  onSelect,
-}: {
-  graph: Graph;
-  traces: RequestTrace[];
-  selection: Exclude<Selection, null>;
-  range: RangeKey;
-  onSelect: (s: Selection) => void;
-}) {
-  const names = new Map(graph.nodes.map((n) => [n.id, n.entity.name]));
-  if (selection.kind === "node") {
-    const node = graph.nodes.find((n) => n.id === selection.id);
-    if (!node) return null;
-    const ins = graph.edges.filter((e) => e.to === node.id);
-    const outs = graph.edges.filter((e) => e.from === node.id);
-    const hop = (e: (typeof ins)[number], otherId: string) => (
-      <li key={e.id}>
-        <button
-          type="button"
-          className="w-full rounded-md border px-2 py-1 text-left text-sm hover:bg-muted"
-          onClick={() => onSelect({ kind: "node", id: otherId })}
-        >
-          {names.get(otherId) ?? otherId} <span className="text-muted-foreground">· {e.kind}</span>
-        </button>
-      </li>
-    );
-    return (
-      <div className="flex flex-col gap-4">
-        <MetricGrid m={node.metrics} range={range} />
-        <section aria-label="Connected hops" className="flex flex-col gap-2">
-          <h3 className="text-sm font-medium">Connected hops</h3>
-          {ins.length + outs.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No declared or observed connections.</p>
-          ) : (
-            <ul className="flex flex-col gap-1">
-              {ins.map((e) => hop(e, e.from))}
-              {outs.map((e) => hop(e, e.to))}
-            </ul>
-          )}
-        </section>
-        <section className="flex flex-col gap-2">
-          <h3 className="text-sm font-medium">Recent traces</h3>
-          <TraceList traces={tracesThrough(traces, node.id)} names={names} />
-        </section>
-      </div>
-    );
+function HopList({ title, hops, names, onJump }: { title: string; hops: { id: string; kind: string }[]; names: Map<string, string>; onJump: (id: string) => void }) {
+  return (
+    <section aria-label={title} className="flex flex-col gap-1">
+      <h3 className="text-sm font-medium">{title}</h3>
+      {hops.length === 0 ? (
+        <p className="text-sm text-muted-foreground">None.</p>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {hops.map((h) => (
+            <li key={`${h.id}-${h.kind}`}>
+              <button
+                type="button"
+                className="w-full rounded-md border border-[rgb(var(--ch-border))] px-2 py-1 text-left text-sm hover:bg-[rgb(var(--ch-surface-hover))] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[rgb(var(--ch-ring))]"
+                onClick={() => onJump(h.id)}
+              >
+                {names.get(h.id) ?? h.id} <span className="text-muted-foreground">· {h.kind.replace(/_/g, " ")}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** One entry per neighbour, listing every link kind to it. */
+function neighbourHops(pairs: [string, string][]): { id: string; kind: string }[] {
+  const kinds = new Map<string, string[]>();
+  for (const [id, kind] of pairs) {
+    const k = kinds.get(id) ?? [];
+    if (!k.includes(kind)) k.push(kind);
+    kinds.set(id, k);
   }
-  const edge = graph.edges.find((e) => e.id === selection.id);
-  if (!edge) return null;
+  return [...kinds].map(([id, k]) => ({ id, kind: k.join(", ") }));
+}
+
+function NodeDetail({ map, node, range, onJump }: { map: MapResponse; node: MapNode; range: RangeKey; onJump: (id: string) => void }) {
+  const names = new Map(map.nodes.map((n) => [n.id, n.name]));
+  const up = neighbourHops(map.edges.filter((e) => e.to === node.id).map((e) => [e.from, e.kind]));
+  const down = neighbourHops(map.edges.filter((e) => e.from === node.id).map((e) => [e.to, e.kind]));
+  const hm = node.host_metrics;
+  const netdata = safeHttpUrl(hm?.netdata_url);
+  const labels = Object.entries(node.labels).sort(([a], [b]) => a.localeCompare(b));
   return (
     <div className="flex flex-col gap-4">
-      <MetricGrid m={edge.metrics} range={range} flows={edge.flows} />
-      <section aria-label="Connected hops" className="flex flex-wrap items-center gap-2 text-sm">
-        <Button size="sm" variant="outline" onClick={() => onSelect({ kind: "node", id: edge.from })}>
-          {names.get(edge.from)}
-        </Button>
-        →
-        <Button size="sm" variant="outline" onClick={() => onSelect({ kind: "node", id: edge.to })}>
-          {names.get(edge.to)}
-        </Button>
-        <Badge variant="outline">{edge.declared ? edge.kind : "observed flow"}</Badge>
-      </section>
-      <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium">Recent traces</h3>
-        <TraceList traces={tracesBetween(traces, edge.from, edge.to)} names={names} />
-      </section>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Badge variant="outline">{node.tier}</Badge>
+        <Badge variant="outline">{node.kind}</Badge>
+        {node.source && <Badge variant="secondary">{node.source}</Badge>}
+        <VpnBadge n={node} />
+      </div>
+      <MetricGrid m={node.metrics} range={range} />
+      {node.ips.length > 0 && (
+        <section aria-label="Bound IPs" className="flex flex-col gap-1">
+          <h3 className="text-sm font-medium">Bound IPs</h3>
+          <div className="flex flex-wrap gap-1">
+            {node.ips.map((ip) => (
+              <code key={ip} className="rounded bg-[rgb(var(--ch-elevated))] px-1.5 py-0.5 text-xs">
+                {ip}
+              </code>
+            ))}
+          </div>
+        </section>
+      )}
+      {hm && (
+        <section aria-label="Host" className="flex flex-col gap-2">
+          <h3 className="text-sm font-medium">Host</h3>
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <Stat label="CPU" value={pct(hm.cpu_percent)} />
+            <Stat label="Memory" value={hm.mem_total_bytes > 0 ? `${bytes(hm.mem_used_bytes)} / ${bytes(hm.mem_total_bytes)}` : "–"} />
+            <Stat label="TCP established" value={num(hm.tcp_established)} />
+          </dl>
+          {netdata ? (
+            <a href={netdata} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-sm text-[rgb(var(--ch-primary))] underline-offset-2 hover:underline">
+              Open Netdata <ExternalLink size={12} aria-hidden />
+            </a>
+          ) : hm.netdata_detected ? (
+            <p className="text-sm text-muted-foreground">Netdata detected (no browsable URL).</p>
+          ) : null}
+        </section>
+      )}
+      {node.vpn && (
+        <section aria-label="VPN" className="flex flex-col gap-1 text-sm">
+          <h3 className="font-medium">VPN gateway</h3>
+          <p>
+            {node.vpn.gateway} · compliance <strong>{node.vpn.compliance ?? "unknown"}</strong> · tunnel <strong>{node.vpn.tunnel_status ?? "unknown"}</strong>
+          </p>
+        </section>
+      )}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <HopList title="Upstream" hops={up} names={names} onJump={onJump} />
+        <HopList title="Downstream" hops={down} names={names} onJump={onJump} />
+      </div>
+      {labels.length > 0 && (
+        <section aria-label="Labels" className="flex flex-col gap-1">
+          <h3 className="text-sm font-medium">Labels</h3>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+            {labels.map(([k, v]) => (
+              <div key={k} className="contents">
+                <dt className="text-muted-foreground">{k}</dt>
+                <dd className="break-all font-mono">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+      <TraceSection range={range} names={names} pick={(ts) => tracesThroughNode(ts, map.nodes, node.id)} />
     </div>
   );
 }
 
-function Pill({ pressed, onClick, children }: { pressed: boolean; onClick: () => void; children: string }) {
+function EdgeDetail({ map, edge, range, onJump }: { map: MapResponse; edge: MapEdge; range: RangeKey; onJump: (id: string) => void }) {
+  const names = new Map(map.nodes.map((n) => [n.id, n.name]));
   return (
-    <Button size="sm" variant={pressed ? "default" : "outline"} aria-pressed={pressed} onClick={onClick}>
-      {children}
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Badge variant="outline">{edge.kind.replace(/_/g, " ")}</Badge>
+        {edge.declared && <Badge variant="secondary">declared</Badge>}
+        {edge.observed && <Badge variant="success">observed</Badge>}
+        {edge.protocols?.map((p) => (
+          <Badge key={p} variant="outline">
+            {p}
+          </Badge>
+        ))}
+        {edge.top_ports && edge.top_ports.length > 0 && <span className="text-muted-foreground">ports {edge.top_ports.join(", ")}</span>}
+      </div>
+      <MetricGrid m={edge} range={range} />
+      <div className="grid gap-3 sm:grid-cols-2">
+        <HopList title="Upstream" hops={[{ id: edge.from, kind: "source" }]} names={names} onJump={onJump} />
+        <HopList title="Downstream" hops={[{ id: edge.to, kind: "target" }]} names={names} onJump={onJump} />
+      </div>
+      <TraceSection range={range} names={names} pick={(ts) => tracesAcrossEdge(ts, map.nodes, edge)} />
+    </div>
+  );
+}
+
+function Legend() {
+  const line = (style: React.CSSProperties, label: string) => (
+    <span className="inline-flex items-center gap-1.5">
+      <svg width="28" height="8" aria-hidden>
+        <line x1="1" y1="4" x2="27" y2="4" style={style} />
+      </svg>
+      {label}
+    </span>
+  );
+  const dot = (cls: string, label: string) => (
+    <span className="inline-flex items-center gap-1.5">
+      <span className={`h-2 w-2 rounded-full ${cls}`} aria-hidden />
+      {label}
+    </span>
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="Legend">
+      {line({ stroke: "rgb(var(--ch-primary))", strokeWidth: 2.5 }, "HTTP requests")}
+      {line({ stroke: "rgb(var(--ch-danger))", strokeWidth: 2.5 }, "HTTP with 5xx")}
+      {line({ stroke: "rgb(var(--ch-accent-cyan))", strokeWidth: 2, strokeDasharray: "5 4" }, "Flows")}
+      {line({ stroke: "rgb(var(--ch-border-strong))", strokeWidth: 1.5 }, "DNS / declared route")}
+      {dot("bg-[rgb(var(--ch-success))]", "active")}
+      {dot("bg-[rgb(var(--ch-danger))]", "5xx / non-compliant")}
+      {dot("bg-[rgb(var(--ch-fg-muted))] opacity-50", "idle")}
+    </div>
+  );
+}
+
+interface CanvasProps {
+  view: View;
+  selection: Selection;
+  onSelect: (s: Selection) => void;
+  fitKey: string;
+}
+
+function Canvas({ view, selection, onSelect, fitKey }: CanvasProps) {
+  const [hover, setHover] = useState<Selection>(null);
+  const flow = useReactFlow();
+  const layout = useMemo(() => layoutMap(view.nodes, view.edges), [view]);
+  const focus = hover ?? selection;
+  const route = useMemo(() => {
+    if (!focus) return null;
+    if (focus.kind === "node") return connectedRoute([focus.id], view.edges);
+    const e = view.edges.find((x) => x.id === focus.id);
+    return e ? edgeRoute(e, view.edges) : null;
+  }, [focus, view.edges]);
+
+  const [positions, setPositions] = useState(layout.positions);
+  useEffect(() => setPositions(layout.positions), [layout]);
+
+  const nodes = useMemo<Node[]>(() => {
+    const lanes: LaneFlowNode[] = layout.lanes.map((l) => ({
+      id: `lane:${l.tier}`,
+      type: "lane",
+      position: { x: l.x, y: 0 },
+      data: { label: l.label, count: l.count },
+      draggable: false,
+      selectable: false,
+      focusable: false,
+      width: NODE_WIDTH,
+      height: 28,
+    }));
+    const cards: MapFlowNode[] = view.nodes.map((n) => {
+      const p = positions.get(n.id) ?? layout.positions.get(n.id) ?? { x: 0, y: HEADER_HEIGHT };
+      return {
+        id: n.id,
+        type: "map",
+        position: { x: p.x, y: p.y },
+        data: { node: n, dimmed: route !== null && !route.has(n.id), highlighted: route?.has(n.id) ?? false },
+        selected: selection?.kind === "node" && selection.id === n.id,
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
+        // Fixed handle geometry lets edges draw before (or without) DOM measurement.
+        handles: [
+          { type: "target", position: Position.Left, x: -4, y: NODE_HEIGHT / 2 - 4, width: 8, height: 8, id: null },
+          { type: "source", position: Position.Right, x: NODE_WIDTH - 4, y: NODE_HEIGHT / 2 - 4, width: 8, height: 8, id: null },
+        ],
+        ariaLabel: `${n.name}, ${n.kind}, ${nodeStatus(n)}`,
+      };
+    });
+    return [...lanes, ...cards];
+  }, [layout, positions, view.nodes, route, selection]);
+
+  const edges = useMemo<TrafficFlowEdge[]>(
+    () =>
+      view.edges.map((e) => {
+        const on = route !== null && route.has(e.from) && route.has(e.to);
+        return {
+          id: e.id,
+          source: e.from,
+          target: e.to,
+          type: "traffic",
+          selected: selection?.kind === "edge" && selection.id === e.id,
+          markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: "rgb(var(--ch-border-strong))" },
+          data: { edge: e, dimmed: route !== null && !on, highlighted: on && focus?.kind === "edge" && focus.id === e.id, hovered: hover?.kind === "edge" && hover.id === e.id },
+          ariaLabel: `${e.kind} from ${e.from} to ${e.to}`,
+        };
+      }),
+    [view.edges, route, selection, hover, focus],
+  );
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => void flow.fitView({ padding: 0.12, duration: 250 }));
+    return () => cancelAnimationFrame(id);
+  }, [fitKey, flow]);
+
+  return (
+    <div className="wayline-map relative h-[calc(100vh-14rem)] min-h-[520px] w-full overflow-hidden rounded-xl border border-[rgb(var(--ch-border))] bg-[rgb(var(--ch-bg))]" data-testid="map-canvas">
+      <ReactFlow
+        nodes={nodes}
+        edges={edges as Edge[]}
+        nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        fitView
+        fitViewOptions={{ padding: 0.12 }}
+        minZoom={0.15}
+        maxZoom={2}
+        nodesConnectable={false}
+        elementsSelectable
+        onlyRenderVisibleElements={false}
+        proOptions={{ hideAttribution: false }}
+        onNodesChange={(changes) => {
+          setPositions((prev) => {
+            let next = prev;
+            for (const c of changes) {
+              if (c.type === "position" && c.position && !c.id.startsWith("lane:")) {
+                if (next === prev) next = new Map(prev);
+                next.set(c.id, { id: c.id, x: c.position.x, y: c.position.y });
+              }
+            }
+            return next;
+          });
+        }}
+        onNodeClick={(_, n) => !n.id.startsWith("lane:") && onSelect({ kind: "node", id: n.id })}
+        onEdgeClick={(_, e) => onSelect({ kind: "edge", id: e.id })}
+        onNodeMouseEnter={(_, n) => !n.id.startsWith("lane:") && setHover({ kind: "node", id: n.id })}
+        onNodeMouseLeave={() => setHover(null)}
+        onEdgeMouseEnter={(_, e) => setHover({ kind: "edge", id: e.id })}
+        onEdgeMouseLeave={() => setHover(null)}
+        onPaneClick={() => onSelect(null)}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} />
+        <Controls showInteractive={false} position="bottom-left" />
+        <MiniMap
+          pannable
+          zoomable
+          position="bottom-right"
+          nodeColor={(n) => {
+            const d = n.data as { node?: MapNode };
+            if (!d.node) return "transparent";
+            const s = nodeStatus(d.node);
+            return s === "error" ? "rgb(var(--ch-danger))" : s === "active" ? "rgb(var(--ch-primary))" : "rgb(var(--ch-border-strong))";
+          }}
+          nodeStrokeWidth={0}
+          maskColor="rgb(var(--ch-bg) / 0.6)"
+        />
+      </ReactFlow>
+    </div>
+  );
+}
+
+function FitButton({ onFit }: { onFit: () => void }) {
+  return (
+    <Button size="sm" variant="outline" onClick={onFit} aria-label="Fit view">
+      <Maximize2 size={14} aria-hidden />
+      <span className="ml-1">Fit view</span>
     </Button>
   );
 }
 
-function toggle<T>(set: Set<T>, v: T): Set<T> {
-  const n = new Set(set);
-  if (n.has(v)) n.delete(v);
-  else n.add(v);
-  return n;
-}
-
-export function TrafficMap() {
-  const [range, setRange] = useState<RangeKey>("24h");
-  const [filter, setFilter] = useState("");
-  const [hiddenTiers, setHiddenTiers] = useState<Set<number>>(new Set());
-  const [zones, setZones] = useState<Set<string>>(new Set());
-  const [zoom, setZoom] = useState(1);
+function MapView({ map, range }: { map: MapResponse; range: RangeKey }) {
+  const [scope, setScope] = useState<Scope>(map.summary.active_nodes > 0 ? "active" : "all");
+  const [search, setSearch] = useState("");
+  const [hiddenLayers, setHiddenLayers] = useState<ReadonlySet<EdgeLayer>>(new Set());
+  const [hiddenTiers, setHiddenTiers] = useState<ReadonlySet<MapTier>>(new Set());
   const [selection, setSelection] = useState<Selection>(null);
+  const [fitNonce, setFitNonce] = useState(0);
+  const flow = useReactFlow();
 
-  const state = useLoad(
-    async () => {
-      const [topo, domains, traces, flows] = await Promise.all([
-        api.entities(),
-        api.domains(range),
-        api.traces(range),
-        api.flows(range, { dedup: true }),
-      ]);
-      const merged = isDedup(flows.flows) ? flows.flows : [];
-      return { graph: buildGraph(topo, domains.domains, traces.traces, merged), traces: traces.traces };
-    },
-    [range],
-    15_000,
-  );
+  const view = useMemo(() => viewOf(map, { scope, search, hiddenLayers, hiddenTiers }), [map, scope, search, hiddenLayers, hiddenTiers]);
+  const counts = useMemo(() => scopeCounts(map, { hiddenLayers, hiddenTiers }), [map, hiddenLayers, hiddenTiers]);
+  const fitKey = `${scope}|${search}|${[...hiddenLayers].join()}|${[...hiddenTiers].join()}|${fitNonce}`;
+
+  const jump = (id: string) => {
+    if (!view.nodes.some((n) => n.id === id)) {
+      // Bring the target into view: widen to the whole estate and clear the search.
+      setScope("all");
+      setSearch("");
+    }
+    setSelection({ kind: "node", id });
+    requestAnimationFrame(() => void flow.fitView({ nodes: [{ id }], padding: 0.6, duration: 300, maxZoom: 1.2 }));
+  };
+
+  const selectedNode = selection?.kind === "node" ? map.nodes.find((n) => n.id === selection.id) : undefined;
+  const selectedEdge = selection?.kind === "edge" ? map.edges.find((e) => e.id === selection.id) : undefined;
+  const name = (id: string) => map.nodes.find((n) => n.id === id)?.name ?? id;
 
   return (
-    <div className="flex flex-col gap-4 p-6">
-      <PageHeader
-        title="Traffic Map"
-        description="Domains to tunnels and proxies, hosts and LAN upstreams, with live request and flow load"
-        actions={<RangeSelect value={range} onChange={setRange} />}
-      />
-      <Async state={state}>
-        {({ graph, traces }) => {
-          const allZones = [...new Set(graph.nodes.map((n) => n.entity.zone_id).filter((z): z is string => !!z))].sort();
-          const route = routeOf(graph, filter);
-          const visible = new Set(
-            graph.nodes
-              .filter((n) => !hiddenTiers.has(n.tier))
-              .filter((n) => zones.size === 0 || !n.entity.zone_id || zones.has(n.entity.zone_id))
-              .filter((n) => route === null || route.has(n.id))
-              .map((n) => n.id),
-          );
-          const shown: Graph = {
-            ...graph,
-            nodes: graph.nodes.filter((n) => visible.has(n.id)),
-            edges: graph.edges.filter((e) => visible.has(e.from) && visible.has(e.to)),
-          };
-          return (
-            <>
-              <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  aria-label="Filter map"
-                  placeholder="Filter by domain or name…"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                  className="max-w-xs"
-                />
-                <div className="flex flex-wrap gap-1" role="group" aria-label="Tiers">
-                  {TIERS.map((t) => (
-                    <Pill key={t.id} pressed={!hiddenTiers.has(t.id)} onClick={() => setHiddenTiers(toggle(hiddenTiers, t.id))}>
-                      {t.label}
-                    </Pill>
-                  ))}
-                </div>
-                {allZones.length > 0 && (
-                  <div className="flex flex-wrap gap-1" role="group" aria-label="Zones">
-                    {allZones.map((z) => (
-                      <Pill key={z} pressed={zones.has(z)} onClick={() => setZones(toggle(zones, z))}>
-                        {z}
-                      </Pill>
-                    ))}
-                  </div>
-                )}
-                <div className="ml-auto flex items-center gap-1" role="group" aria-label="Zoom">
-                  <Button size="sm" variant="outline" aria-label="Zoom out" disabled={zoom <= MIN_ZOOM} onClick={() => setZoom(clampZoom(zoom - 0.25))}>
-                    <ZoomOut size={14} />
-                  </Button>
-                  <span className="w-12 text-center text-xs text-muted-foreground" aria-live="polite">
-                    {Math.round(zoom * 100)}%
-                  </span>
-                  <Button size="sm" variant="outline" aria-label="Zoom in" disabled={zoom >= MAX_ZOOM} onClick={() => setZoom(clampZoom(zoom + 0.25))}>
-                    <ZoomIn size={14} />
-                  </Button>
-                  <Button size="sm" variant="outline" aria-label="Reset view" onClick={() => setZoom(1)}>
-                    <Maximize2 size={14} />
-                  </Button>
-                </div>
-              </div>
-              {shown.nodes.length === 0 ? (
-                <EmptyState title="Nothing to draw" description="No entities match the current filters." />
-              ) : (
-                <MapCanvas graph={shown} zoom={zoom} selection={selection} onSelect={setSelection} />
-              )}
-              <p className="text-xs text-muted-foreground">
-                Solid lines are declared routes, dashed lines are flows seen between known hosts. Red marks 5xx.
-                {graph.externalFlows > 0 && ` ${num(graph.externalFlows)} flows to or from addresses outside the estate are not drawn.`}
-              </p>
-              <Drawer
-                open={selection !== null}
-                onClose={() => setSelection(null)}
-                size="lg"
-                title={drawerTitle(graph, selection)}
-                description={selection?.kind === "edge" ? "Route between two hops" : selection ? "Hop in the request path" : undefined}
-              >
-                {selection && (
-                  <Detail graph={graph} traces={traces} selection={selection} range={range} onSelect={setSelection} />
-                )}
-              </Drawer>
-            </>
-          );
-        }}
-      </Async>
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Map controls">
+        <div className="relative w-full max-w-sm">
+          <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Input
+            aria-label="Search map"
+            placeholder="Filter by domain, host, IP, or container…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="pl-8"
+          />
+        </div>
+        <div className="inline-flex overflow-hidden rounded-md border border-[rgb(var(--ch-border))]" role="radiogroup" aria-label="Scope">
+          {(["active", "connected", "all"] as const).map((s) => (
+            <button
+              key={s}
+              type="button"
+              role="radio"
+              aria-checked={scope === s}
+              onClick={() => setScope(s)}
+              className={`px-3 py-1 text-sm capitalize transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[rgb(var(--ch-ring))] ${
+                scope === s ? "bg-[rgb(var(--ch-primary))] text-[rgb(var(--ch-primary-fg))]" : "bg-[rgb(var(--ch-surface))] text-[rgb(var(--ch-fg-muted))] hover:bg-[rgb(var(--ch-surface-hover))]"
+              }`}
+            >
+              {s} <span className="tabular-nums opacity-80">{counts[s]}</span>
+            </button>
+          ))}
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <FitButton onFit={() => setFitNonce((n) => n + 1)} />
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Edge layers">
+          {LAYERS.map((l) => (
+            <Pill key={l.id} pressed={!hiddenLayers.has(l.id)} onClick={() => setHiddenLayers(toggle(hiddenLayers, l.id))}>
+              {l.label}
+            </Pill>
+          ))}
+        </div>
+        <span className="h-5 w-px bg-[rgb(var(--ch-border))]" aria-hidden />
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Tiers">
+          {TIERS.map((t) => (
+            <Pill key={t.id} pressed={!hiddenTiers.has(t.id)} onClick={() => setHiddenTiers(toggle(hiddenTiers, t.id))}>
+              {t.label}
+            </Pill>
+          ))}
+        </div>
+      </div>
+      {view.nodes.length === 0 ? (
+        <EmptyState
+          title={map.nodes.length === 0 ? "No topology yet" : "Nothing to draw"}
+          description={
+            map.nodes.length === 0
+              ? "Enable a connector or deploy wayline-agent to populate the traffic map."
+              : view.noMatch
+                ? `Nothing matches “${search}”.`
+                : "No nodes match the current scope and filters."
+          }
+        />
+      ) : (
+        <Canvas view={view} selection={selection} onSelect={setSelection} fitKey={fitKey} />
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Legend />
+        <span className="text-xs text-muted-foreground" data-testid="map-summary">
+          {num(map.summary.active_nodes)} active of {num(map.summary.total_nodes)} nodes · {num(map.summary.total_edges)} edges
+          {map.summary.external_flows > 0 && ` · ${num(map.summary.external_flows)} internet flows (${bytes(map.summary.external_bytes)})`}
+        </span>
+      </div>
+      <Drawer
+        open={selection !== null}
+        onClose={() => setSelection(null)}
+        size="lg"
+        title={selectedNode ? selectedNode.name : selectedEdge ? `${name(selectedEdge.from)} → ${name(selectedEdge.to)}` : "Traffic map"}
+        description={selectedEdge ? "Link between two hops" : selectedNode ? `${selectedNode.kind} in ${selectedNode.tier} tier` : undefined}
+      >
+        {selectedNode && <NodeDetail map={map} node={selectedNode} range={range} onJump={jump} />}
+        {selectedEdge && <EdgeDetail map={map} edge={selectedEdge} range={range} onJump={jump} />}
+      </Drawer>
     </div>
   );
 }
 
-function drawerTitle(g: Graph, s: Selection): string {
-  if (!s) return "Traffic map";
-  const name = (id: string) => g.nodes.find((n) => n.id === id)?.entity.name ?? id;
-  if (s.kind === "node") return name(s.id);
-  const e = g.edges.find((x) => x.id === s.id);
-  return e ? `${name(e.from)} → ${name(e.to)}` : "Route";
+export function TrafficMap() {
+  const [range, setRange] = useState<RangeKey>("24h");
+  const state = useLoad(() => api.map(range), [range], 30_000);
+  return (
+    <div className="flex flex-col gap-4 p-6">
+      <PageHeader
+        title="Traffic Map"
+        description="Internet to Cloudflare domains, edge proxies and tunnels, hosts and LAN workloads, with live request and flow load"
+        actions={<RangeSelect value={range} onChange={setRange} />}
+      />
+      <Async state={state}>
+        {(map) => (
+          <ReactFlowProvider>
+            <MapView map={map} range={range} />
+          </ReactFlowProvider>
+        )}
+      </Async>
+    </div>
+  );
 }

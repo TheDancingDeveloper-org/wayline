@@ -17,6 +17,7 @@
     "@braedonsaunders/appkit-tokens": "^0.2.0",
     "@braedonsaunders/appkit-ui": "^0.4.2",
     "@braedonsaunders/appkit-viewspec": "^0.2.0",
+    "@xyflow/react": "^13.1.0",
     "lucide-react": "^1.91.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

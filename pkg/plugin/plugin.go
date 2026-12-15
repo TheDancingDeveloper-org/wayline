@@ -192,6 +192,9 @@ type Store interface {
 	ResolveAddress(ctx context.Context, ip string, at time.Time) (AddressBinding, error)
 	ListEntities(ctx context.Context) ([]Entity, error)
 	ListRouteEdges(ctx context.Context) ([]RouteEdge, error)
+	// ListCurrentBindings returns the latest binding of each (entity, ip),
+	// ordered by priority, then most recent last_seen.
+	ListCurrentBindings(ctx context.Context) ([]AddressBinding, error)
 
 	// Raw events, written in one batch per call.
 	WriteFlows(ctx context.Context, flows []FlowEvent) error

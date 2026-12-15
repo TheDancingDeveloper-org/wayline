@@ -25,9 +25,98 @@ export interface RouteEdge {
   updated_at: string;
 }
 
+export interface AddressBinding {
+  entity_id: string;
+  ip: string;
+  mac?: string;
+  hostname?: string;
+  iface?: string;
+  source: string;
+  priority: number;
+  first_seen: string;
+  last_seen: string;
+}
+
 export interface EntitiesResponse {
   entities: Entity[];
   edges: RouteEdge[];
+  bindings: AddressBinding[];
+}
+
+/** Traffic map column, left to right (internal/correlator/map.go). */
+export type MapTier = "internet" | "domain" | "edge" | "host" | "workload";
+
+export type MapEdgeKind = "cloudflare_dns" | "cloudflare_tunnel" | "proxy_route" | "http_trace" | "flow";
+
+export interface MapMetrics {
+  requests: number;
+  errors_5xx: number;
+  bytes: number;
+  flows: number;
+  packets: number;
+}
+
+export interface MapHostMetrics {
+  cpu_percent: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  netdata_detected: boolean;
+  netdata_url?: string;
+  tcp_established: number;
+}
+
+export interface MapVPN {
+  gateway: string;
+  compliance?: "compliant" | "non_compliant" | string;
+  tunnel_status?: string;
+}
+
+export interface MapNode {
+  id: string;
+  kind: string;
+  name: string;
+  source?: string;
+  zone_id?: string;
+  tier: MapTier;
+  ips: string[];
+  labels: Record<string, string>;
+  metrics: MapMetrics;
+  host_metrics?: MapHostMetrics;
+  vpn?: MapVPN;
+  active: boolean;
+}
+
+export interface MapEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind: MapEdgeKind | string;
+  declared: boolean;
+  observed: boolean;
+  requests: number;
+  errors_5xx: number;
+  bytes: number;
+  flows: number;
+  packets: number;
+  protocols?: string[];
+  top_ports?: number[];
+}
+
+export interface MapSummary {
+  total_nodes: number;
+  active_nodes: number;
+  total_edges: number;
+  external_flows: number;
+  external_bytes: number;
+}
+
+/** /api/v1/map */
+export interface MapResponse {
+  since: string;
+  until: string;
+  nodes: MapNode[];
+  edges: MapEdge[];
+  summary: MapSummary;
 }
 
 export interface OverviewSummary {

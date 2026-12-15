@@ -197,3 +197,29 @@ func (s *Store) ListRouteEdges(ctx context.Context) ([]plugin.RouteEdge, error) 
 	}
 	return out, rows.Err()
 }
+
+// ListCurrentBindings returns the most recent binding period of each
+// (entity_id, ip) pair, ordered by priority DESC, last_seen DESC, then ip and
+// entity id so the order is deterministic.
+func (s *Store) ListCurrentBindings(ctx context.Context) ([]plugin.AddressBinding, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT entity_id, ip, mac, hostname, iface, source, priority, first_seen, last_seen
+		FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY entity_id, ip ORDER BY last_seen DESC, priority DESC, id DESC) AS rn
+			FROM address_bindings)
+		WHERE rn = 1
+		ORDER BY priority DESC, last_seen DESC, ip ASC, entity_id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []plugin.AddressBinding{}
+	for rows.Next() {
+		var b plugin.AddressBinding
+		var first, last int64
+		if err := rows.Scan(&b.EntityID, &b.IP, &b.MAC, &b.Hostname, &b.Iface, &b.Source, &b.Priority, &first, &last); err != nil {
+			return nil, err
+		}
+		b.FirstSeen, b.LastSeen = fromNS(first), fromNS(last)
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}

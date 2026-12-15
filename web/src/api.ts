@@ -8,6 +8,7 @@ import type {
   FlowsResponse,
   HostSummary,
   HttpEvent,
+  MapResponse,
   OverviewSummary,
   PluginsResponse,
   RangeKey,
@@ -82,6 +83,7 @@ export const rangeParam = (r: RangeKey): string => (r === "7d" ? "168h" : r);
 export const api = {
   overview: (range: RangeKey) => get<OverviewSummary>("overview", { since: rangeParam(range) }),
   entities: () => get<EntitiesResponse>("entities"),
+  map: (range: RangeKey) => get<MapResponse>("map", { since: rangeParam(range) }),
   domains: (range: RangeKey) =>
     get<{ domains: DomainSummary[] }>("domains", { since: rangeParam(range) }),
   traces: (range: RangeKey, host?: string) =>

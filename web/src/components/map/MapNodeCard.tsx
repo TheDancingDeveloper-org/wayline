@@ -1,0 +1,139 @@
+import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
+import { Activity, Box, Cloud, Cpu, Globe, Server, ShieldAlert, ShieldCheck, Waypoints } from "lucide-react";
+import { memo, type ReactNode } from "react";
+import { bytes, num } from "../../format";
+import type { MapNode, MapTier } from "../../types";
+import { NODE_HEIGHT, NODE_WIDTH } from "./layout";
+
+export type MapNodeData = {
+  node: MapNode;
+  /** Another node or edge is focused and this one is not on its route. */
+  dimmed: boolean;
+  /** On the focused route. */
+  highlighted: boolean;
+};
+
+export type MapFlowNode = Node<MapNodeData, "map">;
+
+const TIER_ICON: Record<MapTier, typeof Cloud> = {
+  internet: Cloud,
+  domain: Globe,
+  edge: Waypoints,
+  host: Server,
+  workload: Box,
+};
+
+export type NodeStatus = "error" | "active" | "idle";
+
+/** Red on 5xx or a non-compliant VPN, green when carrying traffic, muted otherwise. */
+export function nodeStatus(n: MapNode): NodeStatus {
+  if (n.metrics.errors_5xx > 0 || n.vpn?.compliance === "non_compliant") return "error";
+  return n.active ? "active" : "idle";
+}
+
+const STATUS_DOT: Record<NodeStatus, string> = {
+  error: "bg-[rgb(var(--ch-danger))]",
+  active: "bg-[rgb(var(--ch-success))]",
+  idle: "bg-[rgb(var(--ch-fg-muted))] opacity-50",
+};
+
+function Chip({ children, tone = "neutral", title }: { children: ReactNode; tone?: "neutral" | "danger" | "success" | "primary"; title?: string }) {
+  const tones = {
+    neutral: "border-[rgb(var(--ch-border))] text-[rgb(var(--ch-fg-muted))]",
+    danger: "border-[rgb(var(--ch-danger)/0.5)] bg-[rgb(var(--ch-danger)/0.12)] text-[rgb(var(--ch-danger))]",
+    success: "border-[rgb(var(--ch-success)/0.5)] bg-[rgb(var(--ch-success)/0.12)] text-[rgb(var(--ch-success))]",
+    primary: "border-[rgb(var(--ch-primary)/0.5)] bg-[rgb(var(--ch-primary)/0.12)] text-[rgb(var(--ch-primary))]",
+  } as const;
+  return (
+    <span title={title} className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-[10px] font-medium leading-4 ${tones[tone]}`}>
+      {children}
+    </span>
+  );
+}
+
+function NodeCard({ data, selected }: NodeProps<MapFlowNode>) {
+  const { node: n, dimmed, highlighted } = data;
+  const Icon = n.tier === "workload" && n.kind !== "container" ? Cpu : TIER_ICON[n.tier];
+  const status = nodeStatus(n);
+  const ip = n.ips[0];
+  const hm = n.host_metrics;
+  const ring = selected
+    ? "border-[rgb(var(--ch-primary))] ring-2 ring-[rgb(var(--ch-primary)/0.35)]"
+    : highlighted
+      ? "border-[rgb(var(--ch-primary)/0.7)]"
+      : "border-[rgb(var(--ch-border))] hover:border-[rgb(var(--ch-border-strong))]";
+  return (
+    <div
+      data-testid="map-node"
+      data-node-id={n.id}
+      data-tier={n.tier}
+      data-status={status}
+      data-dimmed={dimmed ? "true" : "false"}
+      style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
+      className={`flex flex-col gap-1.5 overflow-hidden rounded-xl border bg-[rgb(var(--ch-surface))] px-3 py-2 text-[rgb(var(--ch-fg))] shadow-sm transition-[opacity,border-color] duration-150 ${ring} ${dimmed ? "opacity-25" : "opacity-100"}`}
+    >
+      <Handle type="target" position={Position.Left} className="!h-2 !w-2 !border-0 !bg-[rgb(var(--ch-border-strong))]" />
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[rgb(var(--ch-elevated))] text-[rgb(var(--ch-fg-muted))]">
+          <Icon size={14} aria-hidden />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold leading-tight" title={n.name}>
+            {n.name}
+          </span>
+          <span className="block truncate text-[11px] leading-tight text-[rgb(var(--ch-fg-muted))]">
+            {n.kind}
+            {n.source ? ` · ${n.source}` : ""}
+          </span>
+        </span>
+        <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[status]}`} aria-label={`status ${status}`} role="img" />
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
+        {ip && (
+          <span className="truncate rounded bg-[rgb(var(--ch-elevated))] px-1.5 font-mono text-[10px] leading-4 text-[rgb(var(--ch-fg-muted))]" title={n.ips.join(", ")}>
+            {ip}
+            {n.ips.length > 1 ? ` +${n.ips.length - 1}` : ""}
+          </span>
+        )}
+        {n.metrics.requests > 0 && (
+          <Chip tone="primary" title="Requests">
+            <Activity size={10} aria-hidden />
+            {num(n.metrics.requests)} req
+          </Chip>
+        )}
+        {n.metrics.errors_5xx > 0 && <Chip tone="danger">{num(n.metrics.errors_5xx)} 5xx</Chip>}
+        {n.metrics.bytes > 0 && <Chip>{bytes(n.metrics.bytes)}</Chip>}
+        {hm && (hm.cpu_percent > 0 || hm.mem_total_bytes > 0) && <Chip title="CPU">{hm.cpu_percent.toFixed(0)}% CPU</Chip>}
+        {hm?.netdata_detected && <Chip tone="success">Netdata</Chip>}
+        {n.vpn && (
+          <Chip tone={n.vpn.compliance === "non_compliant" ? "danger" : "success"} title={`VPN ${n.vpn.gateway} · tunnel ${n.vpn.tunnel_status ?? "unknown"}`}>
+            {n.vpn.compliance === "non_compliant" ? <ShieldAlert size={10} aria-hidden /> : <ShieldCheck size={10} aria-hidden />}
+            <span data-testid="vpn-badge">{n.vpn.compliance === "non_compliant" ? "non-compliant" : (n.vpn.compliance ?? "vpn")}</span>
+          </Chip>
+        )}
+      </div>
+      <Handle type="source" position={Position.Right} className="!h-2 !w-2 !border-0 !bg-[rgb(var(--ch-border-strong))]" />
+    </div>
+  );
+}
+
+export const MapNodeCard = memo(NodeCard);
+
+export type LaneData = { label: string; count: number };
+export type LaneFlowNode = Node<LaneData, "lane">;
+
+/** Floating column header aligned over its tier. */
+function LaneHeaderInner({ data }: NodeProps<LaneFlowNode>) {
+  return (
+    <div
+      data-testid="map-lane"
+      style={{ width: NODE_WIDTH }}
+      className="flex items-center justify-between border-b border-[rgb(var(--ch-border))] pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[rgb(var(--ch-fg-muted))]"
+    >
+      <span>{data.label}</span>
+      <span className="rounded-full bg-[rgb(var(--ch-elevated))] px-1.5 font-mono">{data.count}</span>
+    </div>
+  );
+}
+
+export const LaneHeader = memo(LaneHeaderInner);
