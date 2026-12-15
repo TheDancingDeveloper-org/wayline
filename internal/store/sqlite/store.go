@@ -218,6 +218,8 @@ CREATE TABLE agents (
 	name TEXT NOT NULL DEFAULT '',
 	hostname TEXT NOT NULL DEFAULT '',
 	version TEXT NOT NULL DEFAULT '',
+	netdata_detected INTEGER NOT NULL DEFAULT 0,
+	netdata_url TEXT NOT NULL DEFAULT '',
 	last_seen INTEGER NOT NULL
 );
 CREATE TABLE plugins (

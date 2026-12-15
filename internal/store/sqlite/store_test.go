@@ -396,3 +396,75 @@ func TestTokens(t *testing.T) {
 		t.Fatalf("revoked token: %v", err)
 	}
 }
+
+// Views over windows that do not start on an hour must include the event:
+// with 1h buckets and an untruncated start, both came back empty.
+func TestViewsNonHourAlignedWindow(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	at := time.Date(2026, 3, 10, 12, 30, 15, 0, time.UTC)
+	if err := s.WriteFlows(ctx, []plugin.FlowEvent{flow(at, "198.51.100.1", 700, 7)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteHTTP(ctx, []plugin.HttpEvent{httpEvent(at, "example.test", 502, 40, 3)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []plugin.TimeRange{
+		{From: time.Date(2026, 3, 10, 12, 22, 0, 0, time.UTC), To: time.Date(2026, 3, 10, 12, 37, 0, 0, time.UTC)},
+		// Starts inside the event's minute.
+		{From: time.Date(2026, 3, 10, 12, 30, 10, 0, time.UTC), To: time.Date(2026, 3, 10, 12, 31, 0, 0, time.UTC)},
+		// Longer than a day: 1h buckets, start truncated to the hour.
+		{From: time.Date(2026, 3, 9, 12, 22, 0, 0, time.UTC), To: time.Date(2026, 3, 10, 12, 37, 0, 0, time.UTC)},
+		{From: time.Date(2026, 3, 8, 12, 50, 0, 0, time.UTC), To: time.Date(2026, 3, 10, 12, 31, 0, 0, time.UTC)},
+	} {
+		o, err := s.Overview(ctx, r)
+		if err != nil || o.FlowCount != 1 || o.FlowBytes != 700 || o.HTTPRequests != 1 || o.HTTPErrors != 1 || o.Domains != 1 {
+			t.Fatalf("overview %s..%s = %+v, %v", r.From, r.To, o, err)
+		}
+		d, err := s.Domains(ctx, r)
+		if err != nil || len(d) != 1 || d[0].Requests != 1 || d[0].Status5xx != 1 || !d[0].LastSeen.Equal(at) {
+			t.Fatalf("domains %s..%s = %+v, %v", r.From, r.To, d, err)
+		}
+	}
+	// A window that ends before the event's minute still excludes it.
+	o, _ := s.Overview(ctx, plugin.TimeRange{From: at.Add(-10 * time.Minute), To: at.Truncate(time.Minute)})
+	if o.FlowCount != 0 || o.HTTPRequests != 0 {
+		t.Fatalf("window before event counted it: %+v", o)
+	}
+}
+
+func TestContractFieldsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	f := flow(base, "198.51.100.1", 1, 1)
+	f.Direction, f.ConnCount = "egress", 12
+	if err := s.WriteFlows(ctx, []plugin.FlowEvent{f}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.QueryFlows(ctx, plugin.FlowQuery{TimeRange: plugin.TimeRange{From: base.Add(-time.Minute), To: base.Add(time.Minute)}})
+	if err != nil || len(got) != 1 || got[0].Direction != "egress" || got[0].ConnCount != 12 {
+		t.Fatalf("flows = %+v, %v", got, err)
+	}
+	bad := f
+	bad.Direction = "sideways"
+	if err := s.WriteFlows(ctx, []plugin.FlowEvent{bad}); err == nil {
+		t.Fatal("bad direction accepted")
+	}
+	snap := plugin.HostMetricSnapshot{Time: base, Host: "h1", ConntrackActive: 5, TCPEstablished: 3,
+		NetdataDetected: true, NetdataURL: "http://127.0.0.1:19999", Extra: map[string]float64{"x": 1.5}}
+	if err := s.WriteMetrics(ctx, []plugin.HostMetricSnapshot{snap}); err != nil {
+		t.Fatal(err)
+	}
+	hs, err := s.Hosts(ctx)
+	if err != nil || len(hs) != 1 || hs[0].Latest.ConntrackActive != 5 || hs[0].Latest.TCPEstablished != 3 ||
+		!hs[0].Latest.NetdataDetected || hs[0].Latest.Extra["x"] != 1.5 {
+		t.Fatalf("hosts = %+v, %v", hs, err)
+	}
+	if err := s.RecordAgentHeartbeat(ctx, plugin.AgentRecord{ID: "a1", NetdataDetected: true, NetdataURL: "http://127.0.0.1:19999"}); err != nil {
+		t.Fatal(err)
+	}
+	as, err := s.ListAgents(ctx)
+	if err != nil || len(as) != 1 || !as[0].NetdataDetected || as[0].NetdataURL != "http://127.0.0.1:19999" {
+		t.Fatalf("agents = %+v, %v", as, err)
+	}
+}

@@ -147,7 +147,16 @@ type FlowEvent struct {
 	Bytes      int64     `json:"bytes"`
 	Packets    int64     `json:"packets"`
 	DurationMS int64     `json:"duration_ms,omitempty"`
+	Direction  string    `json:"direction,omitempty"`
+	ConnCount  int64     `json:"conn_count,omitempty"`
 }
+
+// Flow directions.
+const (
+	DirectionIngress  = "ingress"
+	DirectionEgress   = "egress"
+	DirectionEastWest = "east_west"
+)
 
 // Validate reports whether f can be stored.
 func (f FlowEvent) Validate() error {
@@ -166,7 +175,12 @@ func (f FlowEvent) Validate() error {
 	if f.SrcPort < 0 || f.SrcPort > 65535 || f.DstPort < 0 || f.DstPort > 65535 {
 		return invalid("flow port out of range")
 	}
-	if f.Bytes < 0 || f.Packets < 0 || f.DurationMS < 0 {
+	switch f.Direction {
+	case "", DirectionIngress, DirectionEgress, DirectionEastWest:
+	default:
+		return invalid("flow direction must be ingress, egress or east_west")
+	}
+	if f.Bytes < 0 || f.Packets < 0 || f.DurationMS < 0 || f.ConnCount < 0 {
 		return invalid("flow counters must not be negative")
 	}
 	return nil
@@ -227,6 +241,12 @@ type HostMetricSnapshot struct {
 	NetTxBytes    int64     `json:"net_tx_bytes"`
 	DiskUsedBytes int64     `json:"disk_used_bytes"`
 	Source        string    `json:"source,omitempty"`
+
+	ConntrackActive int64              `json:"conntrack_active,omitempty"`
+	TCPEstablished  int64              `json:"tcp_established,omitempty"`
+	NetdataDetected bool               `json:"netdata_detected,omitempty"`
+	NetdataURL      string             `json:"netdata_url,omitempty"`
+	Extra           map[string]float64 `json:"extra,omitempty"`
 }
 
 // Validate reports whether m can be stored.
@@ -268,6 +288,9 @@ type AgentRecord struct {
 	Hostname string    `json:"hostname,omitempty"`
 	Version  string    `json:"version,omitempty"`
 	LastSeen time.Time `json:"last_seen"`
+
+	NetdataDetected bool   `json:"netdata_detected,omitempty"`
+	NetdataURL      string `json:"netdata_url,omitempty"`
 }
 
 // PluginRecord is a connector or external plugin known to the server.

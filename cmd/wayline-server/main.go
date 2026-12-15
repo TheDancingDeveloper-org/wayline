@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -75,7 +76,17 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	}
 	log.Info("starting", "config", cfg.Redacted())
 
-	go retain(ctx, store, cfg.Storage.RetentionDays, log)
+	// The retention loop must stop before the store closes: cancel it, then
+	// wait for it, on every return path (defers run in reverse order).
+	retainCtx, stopRetain := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer stopRetain()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		retain(retainCtx, store, cfg.Storage.RetentionDays, log)
+	}()
 
 	srv := &http.Server{
 		Addr:              cfg.Server.Listen,
