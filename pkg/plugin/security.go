@@ -206,12 +206,14 @@ type AllowlistEntry struct {
 
 // EnforcerStatus is the server's view of one registered enforcer.
 type EnforcerStatus struct {
-	Name        string     `json:"name"`
-	Healthy     bool       `json:"healthy"`
-	Mode        string     `json:"mode"` // enforce or dry_run
-	Scopes      []string   `json:"scopes"`
-	Actions     []string   `json:"actions"`
-	ActiveCount int        `json:"active_count"`
+	Name        string   `json:"name"`
+	Healthy     bool     `json:"healthy"`
+	Mode        string   `json:"mode"` // enforce or dry_run
+	Scopes      []string `json:"scopes"`
+	Actions     []string `json:"actions"`
+	ActiveCount int      `json:"active_count"`
+	// Description is what the enforcer says it blocks, as it reports it.
+	Description string     `json:"description,omitempty"`
 	LastError   string     `json:"last_error,omitempty"`
 	LastChecked *time.Time `json:"last_checked,omitempty"`
 }
@@ -231,6 +233,8 @@ type SecurityOverview struct {
 	// AutoBlockMinSeverity is the lowest severity an enforcing rule blocks
 	// on its own: off, low, medium, high or critical.
 	AutoBlockMinSeverity string `json:"auto_block_min_severity"`
+	// Enforcers lists the registered enforcers so the UI can name them.
+	Enforcers []EnforcerSummary `json:"enforcers,omitempty"`
 }
 
 // Auto-block severity thresholds. Off disables automatic blocking.
@@ -289,6 +293,17 @@ type EnforcerStatusResponse struct {
 	Actions     []string `json:"actions,omitempty"`
 	ActiveCount int      `json:"active_count"`
 	Version     string   `json:"version,omitempty"`
+	// Description says what the enforcer blocks; optional.
+	Description string `json:"description,omitempty"`
+}
+
+// EnforcerSummary is the lightweight view of one enforcer on the overview.
+type EnforcerSummary struct {
+	Name        string `json:"name"`
+	Mode        string `json:"mode"`
+	Healthy     bool   `json:"healthy"`
+	Description string `json:"description,omitempty"`
+	ActiveCount int    `json:"active_count"`
 }
 
 // ParseTarget parses an IP or CIDR and returns its canonical form (an

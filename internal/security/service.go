@@ -585,6 +585,8 @@ func (s *Service) Overview(ctx context.Context) (plugin.SecurityOverview, error)
 		AutoUnblock: pol.AutoUnblock, AutoBlockMinSeverity: pol.AutoBlockMinSeverity}
 	for _, e := range s.disp.Statuses() {
 		o.EnforcersTotal++
+		o.Enforcers = append(o.Enforcers, plugin.EnforcerSummary{Name: e.Name, Mode: e.Mode,
+			Healthy: e.Healthy, Description: e.Description, ActiveCount: e.ActiveCount})
 		if e.Healthy {
 			o.EnforcersHealthy++
 		}

@@ -144,6 +144,15 @@ export function Overview() {
                           </span>
                           <span>{hot > 0 ? `${num(hot)} High/Critical` : "no High/Critical"}</span>
                           <span>Enforcers {security.enforcers_total === 0 ? "none (observe-only)" : `${num(security.enforcers_healthy)}/${num(security.enforcers_total)}`}</span>
+                          {(security.enforcers?.length ?? 0) > 0 && (
+                            <span data-testid="overview-enforcers" className="flex flex-wrap gap-x-2">
+                              {security.enforcers!.map((e) => (
+                                <span key={e.name} title={e.description || undefined}>
+                                  <span aria-hidden>{e.healthy ? "●" : "○"}</span> {e.name} · {e.mode}
+                                </span>
+                              ))}
+                            </span>
+                          )}
                         </span>
                       }
                       tone={hot > 0 ? "danger" : security.open_incidents > 0 || !enforcerOk ? "warning" : "success"}

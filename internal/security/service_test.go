@@ -269,8 +269,19 @@ func TestPollStatusAndOverview(t *testing.T) {
 	if len(sts) != 1 || !sts[0].Healthy || sts[0].Name != "fw" || sts[0].Mode != "enforce" || len(sts[0].Scopes) != 2 || sts[0].LastChecked == nil {
 		t.Fatalf("status = %+v", sts)
 	}
-	if ov, _ := r.svc.Overview(ctx); ov.EnforcersHealthy != 1 || ov.BreakerTripped == nil {
+	if sts[0].Description != "fake firewall (block)" {
+		t.Fatalf("description = %q", sts[0].Description)
+	}
+	ov, _ := r.svc.Overview(ctx)
+	if ov.EnforcersHealthy != 1 || ov.BreakerTripped == nil {
 		t.Fatalf("overview = %+v", ov)
+	}
+	want := plugin.EnforcerSummary{Name: "fw", Mode: "enforce", Healthy: true, Description: "fake firewall (block)", ActiveCount: sts[0].ActiveCount}
+	if len(ov.Enforcers) != 1 || ov.Enforcers[0] != want {
+		t.Fatalf("overview enforcers = %+v, want %+v", ov.Enforcers, want)
+	}
+	if got := r.svc.Enforcers(); len(got) != 1 || got[0].Description != "fake firewall (block)" {
+		t.Fatalf("enforcers = %+v", got)
 	}
 }
 

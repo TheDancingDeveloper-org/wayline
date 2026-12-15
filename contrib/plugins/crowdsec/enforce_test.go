@@ -298,6 +298,9 @@ func TestStatus(t *testing.T) {
 	if err != nil || !st.Healthy || st.ActiveCount != 4 || len(st.Actions) != 2 || len(st.Scopes) != 2 {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
+	if st.Description != "CrowdSec LAPI bans (origin: wayline)" {
+		t.Errorf("description = %q", st.Description)
+	}
 }
 
 func handlerServer(t *testing.T, p *Plugin, enf pluginsdk.Enforcer, tok string) *httptest.Server {
