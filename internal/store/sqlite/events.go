@@ -305,11 +305,37 @@ func (s *Store) QueryFlows(ctx context.Context, q plugin.FlowQuery) ([]plugin.Fl
 	if err != nil {
 		return nil, err
 	}
+	var est *estate
+	if q.Direction != "" {
+		if est, err = s.loadEstate(ctx); err != nil {
+			return nil, err
+		}
+	}
 	out := []plugin.FlowEvent{}
 	for _, table := range daysDesc(flowsPrefix, q.TimeRange) {
 		if !have[table] || len(out) >= limit {
 			continue
 		}
+		// With a direction filter some rows are dropped after the read, so
+		// page through the partition until the limit is met.
+		for off := 0; len(out) < limit; {
+			n, done, err := s.queryFlowPage(ctx, table, q, est, limit-len(out), off, &out)
+			if err != nil {
+				return nil, err
+			}
+			if done || q.Direction == "" {
+				break
+			}
+			off += n
+		}
+	}
+	return out, nil
+}
+
+// queryFlowPage appends up to want matching flows from table, reading rows
+// from off. It returns the rows read and whether the partition is exhausted.
+func (s *Store) queryFlowPage(ctx context.Context, table string, q plugin.FlowQuery, est *estate, want, off int, out *[]plugin.FlowEvent) (int, bool, error) {
+	{
 		query := `SELECT time, observer, src_ip, dst_ip, src_port, dst_port, protocol, bytes, packets, duration_ms,
 			direction, conn_count FROM ` + table + ` WHERE time >= ? AND time < ?`
 		args := []any{ns(q.From), ns(q.To)}
@@ -318,34 +344,61 @@ func (s *Store) QueryFlows(ctx context.Context, q plugin.FlowQuery) ([]plugin.Fl
 			query += ` AND (src_ip = ? OR dst_ip = ?)`
 			args = append(args, ip, ip)
 		}
-		query += ` ORDER BY time DESC LIMIT ?`
-		args = append(args, limit-len(out))
+		if q.Observer != "" {
+			query += ` AND observer = ?`
+			args = append(args, q.Observer)
+		}
+		pageSize := want
+		if q.Direction != "" {
+			pageSize = max(want*4, 500)
+			// A stored direction is kept; only unclassified rows are inferred.
+			query += ` AND (direction = ? OR direction = '')`
+			args = append(args, q.Direction)
+		}
+		query += ` ORDER BY time DESC, rowid DESC LIMIT ? OFFSET ?`
+		args = append(args, pageSize, off)
 		rows, err := s.r.QueryContext(ctx, query, args...)
 		if isNoSuchTable(err) {
-			continue
+			return 0, true, nil
 		}
 		if err != nil {
-			return nil, err
+			return 0, false, err
 		}
+		read := 0
 		for rows.Next() {
+			read++
 			var f plugin.FlowEvent
 			var t int64
 			if err := rows.Scan(&t, &f.Observer, &f.SrcIP, &f.DstIP, &f.SrcPort, &f.DstPort, &f.Protocol, &f.Bytes, &f.Packets, &f.DurationMS,
 				&f.Direction, &f.ConnCount); err != nil {
 				_ = rows.Close()
-				return nil, err
+				return 0, false, err
 			}
 			f.Time = fromNS(t)
-			out = append(out, f)
+			if q.Direction != "" {
+				d := f.Direction
+				if d == "" {
+					d = est.direction(f.SrcIP, f.DstIP)
+				}
+				if d != q.Direction {
+					continue
+				}
+			}
+			*out = append(*out, f)
+			if len(*out) >= limitOf(q) {
+				return read, true, rows.Close()
+			}
 		}
 		err = rows.Err()
 		_ = rows.Close()
 		if err != nil && !isNoSuchTable(err) {
-			return nil, err
+			return 0, false, err
 		}
+		return read, read < pageSize, nil
 	}
-	return out, nil
 }
+
+func limitOf(q plugin.FlowQuery) int { return clampLimit(q.Limit) }
 
 // QueryHTTP returns raw HTTP events in q's range, newest first.
 func (s *Store) QueryHTTP(ctx context.Context, q plugin.HTTPQuery) ([]plugin.HttpEvent, error) {

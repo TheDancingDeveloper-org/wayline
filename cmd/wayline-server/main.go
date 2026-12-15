@@ -73,7 +73,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	store, err := sqlite.Open(ctx, cfg.Storage.Path)
+	store, err := sqlite.Open(ctx, cfg.Storage.Path, sqlite.WithEstateNets(cfg.Network.EstateNets))
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func tokenCmd(args []string, stdout io.Writer) error {
 		return err
 	}
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, cfg.Storage.Path)
+	store, err := sqlite.Open(ctx, cfg.Storage.Path, sqlite.WithEstateNets(cfg.Network.EstateNets))
 	if err != nil {
 		return err
 	}

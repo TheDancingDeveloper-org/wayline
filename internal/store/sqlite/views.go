@@ -252,10 +252,75 @@ func internalAddr(ip string) bool {
 
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
-// flowDirection classifies a flow by its endpoints, or "" when both are
-// external (transit traffic that is neither ours in nor out).
-func flowDirection(src, dst string) string {
-	si, di := internalAddr(src), internalAddr(dst)
+// estateKinds are the entity kinds whose bound addresses are ours. Threat
+// intel and external-address entities are deliberately absent.
+var estateKinds = map[string]bool{"host": true, "gateway": true, "router": true, "device": true, "container": true,
+	"pod": true, "service": true, "proxy": true, "tunnel": true, "load_balancer": true}
+
+// externalSources report addresses that are not ours.
+var externalSources = map[string]bool{"crowdsec": true, "threat": true}
+
+// estate is the set of public addresses on our side of the edge, such as a
+// router's NATed WAN address or a VPS's public address.
+type estate struct {
+	addrs map[string]bool
+	nets  []netip.Prefix
+}
+
+// loadEstate reads the estate-owned addresses from the current bindings and
+// the configured networks.
+func (s *Store) loadEstate(ctx context.Context) (*estate, error) {
+	e := &estate{addrs: map[string]bool{}, nets: s.estateNets}
+	rows, err := s.r.QueryContext(ctx, `SELECT b.ip, b.source, en.kind, en.source FROM address_bindings b
+		JOIN entities en ON en.id = b.entity_id
+		WHERE b.last_seen = (SELECT MAX(last_seen) FROM address_bindings WHERE entity_id = b.entity_id AND ip = b.ip)`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var ip, bsrc, kind, esrc string
+		if err := rows.Scan(&ip, &bsrc, &kind, &esrc); err != nil {
+			return nil, err
+		}
+		if !estateKinds[kind] || externalSources[bsrc] || externalSources[esrc] {
+			continue
+		}
+		if a, err := netip.ParseAddr(ip); err == nil {
+			e.addrs[a.Unmap().String()] = true
+		}
+	}
+	return e, rows.Err()
+}
+
+// ours reports whether ip is on our side of the edge.
+func (e *estate) ours(ip string) bool {
+	if internalAddr(ip) {
+		return true
+	}
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	if e == nil {
+		return false
+	}
+	if e.addrs[a.String()] {
+		return true
+	}
+	for _, p := range e.nets {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// direction classifies a flow by its endpoints, or "" when neither is ours
+// (transit traffic that is neither in nor out).
+func (e *estate) direction(src, dst string) string {
+	si, di := e.ours(src), e.ours(dst)
 	switch {
 	case si && di:
 		return model.DirectionEastWest
@@ -266,6 +331,9 @@ func flowDirection(src, dst string) string {
 	}
 	return ""
 }
+
+// flowDirection classifies by private address space alone.
+func flowDirection(src, dst string) string { return (*estate)(nil).direction(src, dst) }
 
 type talkerAcc struct {
 	bytes, flows int64
@@ -294,6 +362,10 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 		return &points[i]
 	}
 
+	est, err := s.loadEstate(ctx)
+	if err != nil {
+		return err
+	}
 	rows, err := s.r.QueryContext(ctx, `SELECT bucket / ? * ?, src_ip, dst_ip, SUM(flows), SUM(bytes)
 		FROM flows_rollup_`+res+` WHERE bucket >= ? AND bucket < ? GROUP BY 1, src_ip, dst_ip`, stepSec, stepSec, from, to)
 	if err != nil {
@@ -318,7 +390,7 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 			_ = rows.Close()
 			return err
 		}
-		dir := flowDirection(src, dst)
+		dir := est.direction(src, dst)
 		p := at(bucket)
 		if p != nil {
 			p.FlowBytes += bytes

@@ -1,7 +1,7 @@
 import { Badge, Button, EmptyState, Input, PageContainer, PageHeader, Tabs } from "@braedonsaunders/appkit-ui";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, isDedup } from "../api";
+import { api } from "../api";
 import { Async } from "../components/Async";
 import { ThreatBadge, decisionFor } from "../components/Threat";
 import { RangeSelect } from "../components/RangeSelect";
@@ -34,11 +34,6 @@ function Who({ ip, entities, decisions }: { ip: string; entities: Entity[]; deci
   );
 }
 
-/** Direction of a merged flow is not carried by the API; infer it from the observers' view. */
-function dirOf(f: FlowEvent | DedupFlow, raw: Map<string, Direction | undefined>): Direction | undefined {
-  return "direction" in f ? f.direction : raw.get(`${f.protocol}|${f.src_ip}|${f.dst_ip}|${f.dst_port ?? 0}`);
-}
-
 export function Flows() {
   const [range, setRange] = useState<RangeKey>("1h");
   const [dedup, setDedup] = useState(true);
@@ -49,25 +44,16 @@ export function Flows() {
 
   const state = useLoad(
     async () => {
-      const [flows, topo] = await Promise.all([api.flows(range, { dedup }), api.entities()]);
-      // Merged flows drop the direction; fetch the raw view once to map it back.
-      const raw = dedup ? await api.flows(range, { dedup: false }) : flows;
+      // The server filters by direction, using the stored one or inferring it from the endpoints.
+      const direction = dir === "all" ? undefined : dir;
+      const [flows, topo] = await Promise.all([api.flows(range, { dedup, direction }), api.entities()]);
       // Threat overlay is best effort: no security API just means no badges.
       const sec = await api.security.decisions({ status: "active" }).catch(() => undefined);
-      return { flows, raw, entities: topo.entities, decisions: sec?.decisions ?? [] };
+      return { flows, entities: topo.entities, decisions: sec?.decisions ?? [] };
     },
-    [range, dedup],
+    [range, dedup, dir],
     30_000,
   );
-
-  const rawDir = useMemo(() => {
-    const m = new Map<string, Direction | undefined>();
-    const list = state.data?.raw.flows ?? [];
-    if (!isDedup(list)) {
-      for (const f of list as FlowEvent[]) m.set(`${f.protocol}|${f.src_ip}|${f.dst_ip}|${f.dst_port ?? 0}`, f.direction);
-    }
-    return m;
-  }, [state.data]);
 
   return (
     <PageContainer className="flex flex-col gap-6">
@@ -105,7 +91,6 @@ export function Flows() {
           const q = query.trim().toLowerCase();
           const list = flows.flows as (FlowEvent | DedupFlow)[];
           const rows = list.filter((f) => {
-            if (dir !== "all" && dirOf(f, rawDir) !== dir) return false;
             if (flaggedOnly && !decisionFor(decisions, f.src_ip) && !decisionFor(decisions, f.dst_ip)) return false;
             if (!q) return true;
             const observers = "per_observer" in f ? f.observers : [f.observer];

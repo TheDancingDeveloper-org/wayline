@@ -306,7 +306,8 @@ export async function mockFetch<T>(path: string, q: Query): Promise<T> {
       break;
     case "flows": {
       const ip = typeof q.ip === "string" ? q.ip : "";
-      const src = ip ? flows.filter((f) => f.src_ip === ip || f.dst_ip === ip) : flows;
+      const dir = typeof q.direction === "string" ? q.direction : "";
+      const src = flows.filter((f) => (!ip || f.src_ip === ip || f.dst_ip === ip) && (!dir || f.direction === dir));
       body = q.dedup === true || q.dedup === "true" ? dedupFlows(src) : { flows: src };
       break;
     }

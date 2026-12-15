@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, NAV } from "../App";
-import { getToken } from "../api";
+import { api, getToken } from "../api";
 import { declaredChain } from "../pages/Domains";
 import { Domains } from "../pages/Domains";
 import { Flows } from "../pages/Flows";
@@ -267,6 +267,24 @@ describe("Flows", () => {
     await userEvent.type(screen.getByLabelText("Search IP or observer"), "app-01");
     await waitFor(() => expect(screen.getAllByTestId("flow-row")).toHaveLength(1));
     expect(screen.getAllByText(/app-01/).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Flows direction filter", () => {
+  it("asks the server for the chosen direction instead of filtering stored directions client-side", async () => {
+    const spy = vi.spyOn(api, "flows");
+    at(<Flows />);
+    await screen.findAllByTestId("flow-row");
+    expect(spy.mock.calls.at(-1)![1].direction).toBeUndefined();
+    await userEvent.click(screen.getByRole("tab", { name: "egress" }));
+    await waitFor(() => expect(spy.mock.calls.at(-1)![1].direction).toBe("egress"));
+    await waitFor(() => expect(screen.getAllByTestId("flow-row")).toHaveLength(2));
+    await userEvent.click(screen.getByRole("tab", { name: "ingress" }));
+    await waitFor(() => expect(spy.mock.calls.at(-1)![1].direction).toBe("ingress"));
+    await waitFor(() => screen.getAllByTestId("flow-row"));
+    const f = (await api.flows("1h", { dedup: false, direction: "egress" })).flows as { direction?: string }[];
+    expect(f.length).toBeGreaterThan(0);
+    expect(f.every((x) => x.direction === "egress")).toBe(true);
   });
 });
 
