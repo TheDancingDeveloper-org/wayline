@@ -36,17 +36,17 @@ jobs:
       - uses: actions/setup-go@v5
         if: steps.gate.outputs.run == 'true'
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
       - name: Vet
         if: steps.gate.outputs.run == 'true'
         run: go vet ./...
       - name: Test
         if: steps.gate.outputs.run == 'true'
         run: go test -race ./...
-      - uses: golangci/golangci-lint-action@v8
+      - uses: golangci/golangci-lint-action@v9
         if: steps.gate.outputs.run == 'true'
         with:
-          version: v2.1
+          version: v2.16
 
   web:
     runs-on: ubuntu-latest
@@ -69,7 +69,7 @@ jobs:
       - uses: pnpm/action-setup@v4
         if: steps.gate.outputs.run == 'true'
         with:
-          package_json_file: web/package.json
+          version: "10"
       - uses: actions/setup-node@v4
         if: steps.gate.outputs.run == 'true'
         with:

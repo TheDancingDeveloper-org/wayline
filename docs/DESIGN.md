@@ -90,20 +90,20 @@ deleting rows.
 
 | ID | Check |
 | --- | --- |
-| T1 | Model types round-trip through the `Store` |
-| T2 | Temporal binding resolves the address holder at event time |
-| T3 | Entity resolution honours source priority |
-| T4 | Multi-observer flows deduplicate and keep every observer |
-| T5 | Trace stitching by `CF-Ray` |
-| T6 | Trace stitching by `X-Request-Id` |
-| T7 | Heuristic stitching when no identifier survives |
-| T8 | Dangling DNS and unmapped host anomalies fire |
-| T9 | Agent scrubs query strings and sensitive headers |
-| T10 | Agent falls back to `/proc/net` when Netdata is absent |
-| T11 | Conntrack windowing and port-scan cardinality cap |
-| T12 | JSON log tailer survives rotation |
-| T13 | Offline spool is bounded and drains on reconnect |
-| T14 | Daily partitioning, rollups and drop-based pruning |
-| T15 | External plugin ingest and pull-webhook enricher |
-| T16 | Connector secrets never appear in logs or API output |
-| T17 | UI views render against fixture data |
+| T1 | Temporal lease resolution (historical flow resolves to DHCP owner at event time) |
+| T2 | Daily partition creation and drop-based retention pruning |
+| T3 | 1m and 1h rollup accuracy against raw flows/HTTP events |
+| T4 | Auth rejection and connector secret redaction in logs/API |
+| T5 | Agent Netdata (:19999) auto-detect and /proc/net fallback |
+| T6 | Conntrack flow window aggregation and port-scan cardinality cap |
+| T7 | JSON log tailer rotation and edge query/cookie/Authorization scrubbing |
+| T8 | Agent offline spool bounds and duplicate-free replay on reconnect |
+| T9 | Tailscale local socket probe and graceful absence |
+| T10 | Cloudflare DNS + Tunnel sync into RouteEdge records |
+| T11 | OPNsense ARP/DHCP + NetFlow v9 LAN device resolution |
+| T12 | Multi-observer flow deduplication preserving per-observer views |
+| T13 | 3-hop CF-Ray end-to-end request path stitching (Cloudflare -> Edge -> Internal -> Landing) |
+| T14 | Dangling Cloudflare DNS and unmapped proxy Host anomaly detection |
+| T15 | Embedded UI component and mock-mode tests across all 5 v1 views |
+| T16 | wayline-server embedded SPA asset serving and fallback routing |
+| T17 | Live estate dry-run tracing a real public domain request end-to-end |
