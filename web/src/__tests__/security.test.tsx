@@ -57,8 +57,10 @@ describe("posture", () => {
     expect(banner).toHaveTextContent("No enforcer plugins registered");
     expect(banner).toHaveTextContent("observe mode");
     // Operators can still record decisions and act on incidents.
-    expect((await screen.findAllByRole("button", { name: /Block .* for 1h/ })).length).toBeGreaterThan(0);
     expect((await screen.findAllByRole("button", { name: /Block .* permanently/ })).length).toBeGreaterThan(0);
+    await userEvent.click(await screen.findByRole("button", { name: "Inspect incident 198.51.100.23" }));
+    expect(await within(await screen.findByTestId("incident-drawer")).findByRole("button", { name: /Block .* for 1h/ })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
     await tab("Rules & Enforcers");
     expect(await screen.findByText("No enforcers registered")).toBeInTheDocument();
     expect(screen.getByText(/optional external plugins/)).toBeInTheDocument();
@@ -80,25 +82,64 @@ describe("incidents", () => {
     const row = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
     expect(row).toHaveTextContent("app.example.test");
     expect(row).toHaveTextContent("blog.example.test");
-    expect(row).toHaveTextContent("/.env");
     expect(row).toHaveTextContent("wayline-detector");
     expect(row).toHaveTextContent("scanner");
     expect(screen.getAllByTestId("incident-row")).toHaveLength(2); // open only
   });
 
-  it("shows impacted domains and hosts on every incident row without opening the drawer", async () => {
+  it("renders each incident on one compact row with the expected columns", async () => {
+    at(<Security />);
+    const table = await screen.findByRole("table", { name: "Incidents" });
+    for (const h of ["Target", "Severity", "Status", "Category / Rule", "Impacted", "Summary", "Hits", "Last seen", "Actions"]) {
+      expect(within(table).getByRole("columnheader", { name: h })).toBeInTheDocument();
+    }
+    const row = rowFor("incident-row", "198.51.100.23");
+    expect(row.tagName).toBe("TR");
+    expect(row.className).not.toContain("flex-col");
+    expect(within(row).getAllByRole("cell")).toHaveLength(9);
+  });
+
+  it("shows a compact single-line impacted summary on every incident row", async () => {
     at(<Security />);
     const multi = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
+    const impacted = within(multi).getByTestId("impacted");
+    expect(impacted.className).toContain("whitespace-nowrap");
     const domains = within(multi).getByRole("group", { name: "Domains" });
     expect(domains).toHaveTextContent("app.example.test");
     expect(domains).toHaveTextContent("blog.example.test");
-    expect(domains).toHaveTextContent("api.example.test");
+    expect(domains).not.toHaveTextContent("api.example.test");
+    expect(domains).toHaveAttribute("title", expect.stringContaining("api.example.test"));
+    expect(within(domains).getByText("+1")).toHaveAttribute("title", "app.example.test, blog.example.test, api.example.test");
     expect(within(domains).getByRole("link", { name: "app.example.test" })).toHaveAttribute("href", "/domains?host=app.example.test");
-    const hosts = within(multi).getByRole("group", { name: "Hosts / Edges" });
-    expect(hosts).toHaveTextContent("edge-01");
-    expect(hosts).toHaveTextContent("app-01");
+    expect(within(multi).getByRole("group", { name: "Hosts / Edges" })).toHaveTextContent("edge-01");
     const single = rowFor("incident-row", "203.0.113.200");
     expect(within(single).getByRole("group", { name: "Hosts / Edges" })).toHaveTextContent("app-01");
+    expect(screen.queryByTestId("incident-drawer")).toBeNull();
+  });
+
+  it("truncates the summary to one line with the full text in a tooltip", async () => {
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
+    const cell = within(row).getAllByRole("cell")[5]!;
+    expect(cell.className).toContain("truncate");
+    expect(cell.className).toContain("max-w-[260px]");
+    expect(cell.getAttribute("title")).toBeTruthy();
+  });
+
+  it("opens the drawer when the row is clicked, but not when an action is clicked", async () => {
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
+    await userEvent.click(within(row).getAllByRole("cell")[5]!);
+    const drawer = await screen.findByTestId("incident-drawer");
+    expect(within(drawer).getByText("/wp-login.php")).toBeInTheDocument();
+    expect(within(drawer).getByRole("link", { name: "api.example.test" })).toBeInTheDocument();
+  });
+
+  it("does not open the drawer from the inline Dismiss action", async () => {
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "203.0.113.200"));
+    await userEvent.click(within(row).getByRole("button", { name: "Dismiss 203.0.113.200" }));
+    await waitFor(() => expect(screen.getAllByTestId("incident-row")).toHaveLength(1));
     expect(screen.queryByTestId("incident-drawer")).toBeNull();
   });
 
@@ -131,7 +172,7 @@ describe("incidents", () => {
     expect(strip).toHaveTextContent("Auto-unblock: Off (manual revoke)");
   });
 
-  it("caps the chips at four and keeps the rest in a +N more tooltip", async () => {
+  it("caps the inline chips and keeps the rest in a +N tooltip", async () => {
     const real = api.security.incidents;
     const domains = ["a", "b", "c", "d", "e", "f"].map((x) => `${x}.example.test`);
     vi.spyOn(api.security, "incidents").mockImplementation(async (o) => {
@@ -140,9 +181,9 @@ describe("incidents", () => {
     });
     at(<Security />);
     const row = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
-    const more = within(row).getByText("+2 more");
+    const more = within(row).getByText("+4");
     expect(more).toHaveAttribute("title", domains.join(", "));
-    expect(within(row).queryByText("e.example.test")).toBeNull();
+    expect(within(row).queryByText("c.example.test")).toBeNull();
   });
 
   it("filters by status and search", async () => {
@@ -162,7 +203,8 @@ describe("incidents", () => {
 
   it("blocks for a chosen time: records the decision and approves the incident", async () => {
     at(<Security />);
-    await userEvent.click(await screen.findByRole("button", { name: "Block 198.51.100.23 for 4h" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Inspect incident 198.51.100.23" }));
+    await userEvent.click(await within(await screen.findByTestId("incident-drawer")).findByRole("button", { name: "Block 198.51.100.23 for 4h" }));
     await waitFor(() => expect(screen.getAllByTestId("incident-row")).toHaveLength(1));
     const { decisions } = await api.security.decisions({ status: "active" });
     const d = decisions.find((x) => x.target === "198.51.100.23")!;
@@ -189,10 +231,10 @@ describe("incidents", () => {
   it("dismisses and allowlists incidents", async () => {
     at(<Security />);
     const row = await waitFor(() => rowFor("incident-row", "203.0.113.200"));
-    await userEvent.click(within(row).getByRole("button", { name: "Dismiss" }));
+    await userEvent.click(within(row).getByRole("button", { name: /^Dismiss 203/ }));
     await waitFor(() => expect(screen.getAllByTestId("incident-row")).toHaveLength(1));
     const second = screen.getByTestId("incident-row");
-    await userEvent.click(within(second).getByRole("button", { name: "Allowlist" }));
+    await userEvent.click(within(second).getByRole("button", { name: /^Allow 198/ }));
     expect(await screen.findByText("No open incidents")).toBeInTheDocument();
     const { allowlist } = await api.security.allowlist();
     expect(allowlist.map((e) => e.cidr)).toContain("198.51.100.23");

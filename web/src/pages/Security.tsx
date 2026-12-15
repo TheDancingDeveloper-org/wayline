@@ -12,7 +12,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { DashboardMetricCard } from "@braedonsaunders/appkit-dashboard/primitives";
-import { AlertTriangle, ExternalLink, Gavel, Lock, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, ExternalLink, Gavel, Info, Lock, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -99,7 +99,7 @@ function Lifetime({ d }: { d: SecurityDecision }) {
 function Receipts({ d }: { d: SecurityDecision }) {
   if (d.receipts.length === 0) return <span className="text-xs text-muted-foreground">no enforcer receipts</span>;
   return (
-    <span className="flex flex-wrap gap-1">
+    <span className="inline-flex items-center gap-1">
       {d.receipts.map((r) => (
         <Badge key={r.id} variant={receiptVariant(r.status)} title={r.error ?? r.external_id ?? r.enforcer}>
           <span data-testid="receipt-pill">
@@ -121,8 +121,10 @@ function Table({ children, label }: { children: ReactNode; label: string }) {
   );
 }
 const Th = ({ children, right }: { children?: ReactNode; right?: boolean }) => (
-  <th className={`whitespace-nowrap p-2 font-medium ${right ? "text-right" : "text-left"} text-muted-foreground`}>{children}</th>
+  <th className={`whitespace-nowrap px-2 py-1.5 font-medium ${right ? "text-right" : "text-left"} text-muted-foreground`}>{children}</th>
 );
+
+const TD = "whitespace-nowrap px-2 py-1.5 align-middle";
 
 // ---------------------------------------------------------------- incidents
 
@@ -205,8 +207,23 @@ function IncidentDrawer({
   );
 }
 
-function IncidentActions({ inc, act, onDone }: { inc: SecurityIncident; act: Actions; onDone?: () => void }) {
+function IncidentActions({ inc, act, onDone, compact = false }: { inc: SecurityIncident; act: Actions; onDone?: () => void; compact?: boolean }) {
   const run = (fn: () => Promise<unknown>, ok: string) => void act.run(fn, ok).then((good) => good && onDone?.());
+  if (compact) {
+    return (
+      <span className="inline-flex items-center gap-1" role="group" aria-label={`Actions for ${inc.target}`}>
+        <Button size="sm" aria-label={`Block ${inc.target} permanently`} title="Block permanently: stays blocked until you revoke it. Open the incident for timed blocks." onClick={() => run(() => act.blockIncident(inc, PERMANENT), `Blocked ${inc.target} permanently`)}>
+          Block
+        </Button>
+        <Button size="sm" variant="outline" aria-label={`Dismiss ${inc.target}`} onClick={() => run(() => api.security.incidentAction(inc.id, { action: "dismiss" }), "Incident dismissed")}>
+          Dismiss
+        </Button>
+        <Button size="sm" variant="outline" aria-label={`Allow ${inc.target}`} title="Allowlist this address" onClick={() => run(() => api.security.incidentAction(inc.id, { action: "allowlist" }), `${inc.target} allowlisted`)}>
+          Allow
+        </Button>
+      </span>
+    );
+  }
   return (
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Actions for ${inc.target}`}>
       <Button size="sm" aria-label={`Block ${inc.target} permanently`} title="No auto-unblock: stays blocked until you revoke it" onClick={() => run(() => act.blockIncident(inc, PERMANENT), `Blocked ${inc.target} permanently`)}>
@@ -242,19 +259,17 @@ function ImpactSummary({ incidents, autoUnblock }: { incidents: SecurityIncident
     ["Impacted hosts", num(uniq(open.flatMap((i) => i.hosts ?? [])).length)],
   ];
   return (
-    <div className="flex flex-wrap items-stretch gap-2" data-testid="impact-summary" role="group" aria-label="Impact summary">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border px-3 py-1.5" data-testid="impact-summary" role="group" aria-label="Impact summary">
       {stats.map(([k, v]) => (
-        <div key={k} className="min-w-28 flex-1 rounded-lg border p-2">
-          <div className="text-xs text-muted-foreground">{k}</div>
-          <div className="text-lg font-semibold tabular-nums">{v}</div>
+        <div key={k} className="flex items-baseline gap-1.5 whitespace-nowrap">
+          <span className="text-xs text-muted-foreground">{k}</span>
+          <span className="text-sm font-semibold tabular-nums">{v}</span>
         </div>
       ))}
       {autoUnblock === false && (
-        <div className="flex items-center rounded-lg border px-3">
-          <Badge variant="warning" title="Decisions never lapse by themselves; revoke them by hand">
-            Auto-unblock: Off (manual revoke)
-          </Badge>
-        </div>
+        <Badge variant="warning" title="Decisions never lapse by themselves; revoke them by hand">
+          Auto-unblock: Off (manual revoke)
+        </Badge>
       )}
     </div>
   );
@@ -291,41 +306,69 @@ function IncidentsTab({ incidents, act, autoUnblock }: { incidents: SecurityInci
       {rows.length === 0 ? (
         <EmptyState title={filter === "open" ? "No open incidents" : "No incidents"} description="Nothing matches these filters." />
       ) : (
-        <ul className="flex flex-col gap-2">
-          {rows.map((i) => (
-            <li key={i.id} className="rounded-lg border" data-testid="incident-row">
-              <button type="button" className="flex w-full flex-col gap-1.5 p-3 pb-1.5 text-left" onClick={() => setOpenId(i.id)} aria-label={`Inspect incident ${i.target}`}>
-                <span className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono font-medium">{i.target}</span>
-                  <SeverityBadges severity={i.severity} domains={i.domains} />
-                  <Badge variant={statusVariant(i.status)}>{i.status}</Badge>
-                  <Badge variant="outline">{i.category}</Badge>
-                  <SourceBadge source={i.source} />
-                  <span className="text-xs text-muted-foreground">
-                    {num(i.hit_count)} hits · {ago(i.last_seen)}
-                  </span>
-                </span>
-                <span className="text-sm text-muted-foreground">{i.summary}</span>
-                {i.status === "open" && i.note && (
-                  <span className="text-xs text-[rgb(var(--ch-warning,var(--ch-fg)))]" data-testid="incident-note">
-                    {i.note}
-                  </span>
-                )}
-                {i.sample_paths.length > 0 && (
-                  <span className="truncate font-mono text-xs text-muted-foreground">{i.sample_paths.slice(0, 3).join("  ")}</span>
-                )}
-              </button>
-              <div className="px-3 pb-3">
-                <Impacted domains={i.domains} hosts={i.hosts} />
-              </div>
-              {i.status === "open" && (
-                <div className="border-t px-3 py-2">
-                  <IncidentActions inc={i} act={act} />
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
+        <Table label="Incidents">
+          <thead>
+            <tr>
+              <Th>Target</Th>
+              <Th>Severity</Th>
+              <Th>Status</Th>
+              <Th>Category / Rule</Th>
+              <Th>Impacted</Th>
+              <Th>Summary</Th>
+              <Th right>Hits</Th>
+              <Th>Last seen</Th>
+              <Th>Actions</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((i) => {
+              const note = i.status === "open" ? i.note : undefined;
+              const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+              return (
+                <tr key={i.id} className="cursor-pointer border-t hover:bg-[rgb(var(--ch-elevated))]" data-testid="incident-row" onClick={() => setOpenId(i.id)}>
+                  <td className={`${TD} font-mono font-medium`}>
+                    <button type="button" className="font-mono hover:underline" aria-label={`Inspect incident ${i.target}`} onClick={() => setOpenId(i.id)}>
+                      {i.target}
+                    </button>
+                  </td>
+                  <td className={TD}>
+                    <span className="inline-flex items-center gap-1">
+                      <SeverityBadges severity={i.severity} domains={i.domains} />
+                    </span>
+                  </td>
+                  <td className={TD}>
+                    <span className="inline-flex items-center gap-1">
+                      <Badge variant={statusVariant(i.status)}>{i.status}</Badge>
+                      {note && (
+                        <span data-testid="incident-note" title={note} aria-label={`Note: ${note}`} className="text-[rgb(var(--ch-warning,var(--ch-fg)))]">
+                          <Info size={13} aria-hidden />
+                        </span>
+                      )}
+                    </span>
+                  </td>
+                  <td className={TD}>
+                    <span className="inline-flex items-center gap-1" title={`${i.category} · rule ${i.rule_id} · ${i.source}`}>
+                      <Badge variant="outline">{i.category}</Badge>
+                      <span className="text-xs text-muted-foreground">{i.rule_id}</span>
+                      <SourceBadge source={i.source} />
+                    </span>
+                  </td>
+                  <td className={TD} onClick={stop}>
+                    <Impacted domains={i.domains} hosts={i.hosts} compact />
+                  </td>
+                  <td className={`${TD} max-w-[260px] truncate text-muted-foreground`} title={note ? `${i.summary} — ${note}` : i.summary}>
+                    {i.summary}
+                  </td>
+                  <td className={`${TD} text-right tabular-nums`}>{num(i.hit_count)}</td>
+                  <td className={`${TD} text-xs text-muted-foreground`}>{ago(i.last_seen)}</td>
+                  <td className={TD} onClick={stop}>
+                    {i.status === "open" && <IncidentActions inc={i} act={act} compact />}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </Table>
       )}
       <IncidentDrawer inc={open} onClose={() => setOpenId(null)} act={act} />
     </div>
@@ -466,35 +509,35 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
           </thead>
           <tbody>
             {rows.map((d) => (
-              <tr key={d.id} className="border-t align-top" data-testid="decision-row">
-                <td className="p-2 font-mono">{d.target}</td>
-                <td className="p-2">
-                  <span className="flex flex-wrap items-center gap-1">
+              <tr key={d.id} className="border-t" data-testid="decision-row">
+                <td className={`${TD} font-mono`}>{d.target}</td>
+                <td className={TD}>
+                  <span className="inline-flex items-center gap-1">
                     <Badge variant={d.action === "block" ? "destructive" : "warning"}>{d.action}</Badge>
                     <SeverityBadges domains={d.domains} />
                     {d.simulated && <Badge variant="info">simulated</Badge>}
                     {d.status !== "active" && <Badge variant="secondary">{d.status}</Badge>}
                   </span>
                 </td>
-                <td className="p-2">
-                  <span className="flex flex-col items-start gap-1">
+                <td className={TD}>
+                  <span className="inline-flex items-center gap-1">
                     <SourceBadge source={d.source} />
                     <ExtLink url={d.external_url} />
                   </span>
                 </td>
-                <td className="min-w-52 p-2">
-                  <Impacted domains={d.domains} hosts={d.hosts} />
+                <td className={TD}>
+                  <Impacted domains={d.domains} hosts={d.hosts} compact />
                 </td>
-                <td className="p-2 text-muted-foreground">
+                <td className={`${TD} max-w-[240px] truncate text-muted-foreground`} title={[d.category, d.reason].filter(Boolean).join(" · ")}>
                   {d.category && <Badge variant="outline">{d.category}</Badge>} {d.reason}
                 </td>
-                <td className="whitespace-nowrap p-2 tabular-nums" title={d.expires_at ?? "Permanent: no auto-unblock"}>
+                <td className={`${TD} tabular-nums`} title={d.expires_at ?? "Permanent: no auto-unblock"}>
                   <Lifetime d={d} />
                 </td>
-                <td className="p-2">
+                <td className={TD}>
                   <Receipts d={d} />
                 </td>
-                <td className="p-2 text-right">
+                <td className={`${TD} text-right`}>
                   {d.status === "active" && (
                     <Button size="sm" variant="outline" aria-label={`Revoke ${d.target}`} onClick={() => void act.run(() => api.security.revokeDecision(d.id), `Revoked ${d.target}`)}>
                       Revoke
@@ -541,8 +584,8 @@ function RulesTab({ rules, detectorEnabled, enforcers, tripped, act }: { rules: 
           </thead>
           <tbody>
             {rules.map((r) => (
-              <tr key={r.id} className="border-t align-top" data-testid="rule-row">
-                <td className="p-2">
+              <tr key={r.id} className="border-t" data-testid="rule-row">
+                <td className="px-2 py-1.5 align-middle">
                   <div className="flex flex-wrap items-center gap-1 font-medium">
                     {r.name}
                     {tripped.includes(r.id) && (
@@ -553,10 +596,10 @@ function RulesTab({ rules, detectorEnabled, enforcers, tripped, act }: { rules: 
                   </div>
                   {r.description && <div className="text-xs text-muted-foreground">{r.description}</div>}
                 </td>
-                <td className="whitespace-nowrap p-2 text-xs text-muted-foreground">
+                <td className="whitespace-nowrap px-2 py-1.5 align-middle text-xs text-muted-foreground">
                   ≥{num(r.threshold)} in {r.window_sec}s{r.min_domains ? ` · ${r.min_domains}+ domains` : ""}
                 </td>
-                <td className="whitespace-nowrap p-2 text-xs">
+                <td className="whitespace-nowrap px-2 py-1.5 align-middle text-xs">
                   <div className="flex flex-col items-start gap-1">
                     <span>
                       {r.action} · {r.ttl_sec === PERMANENT ? <Badge variant="destructive">Permanent</Badge> : `${Math.round(r.ttl_sec / 60)}m`}
@@ -576,7 +619,7 @@ function RulesTab({ rules, detectorEnabled, enforcers, tripped, act }: { rules: 
                     </select>
                   </div>
                 </td>
-                <td className="p-2">
+                <td className="px-2 py-1.5 align-middle">
                   <select
                     aria-label={`Mode for ${r.name}`}
                     className={selectClass}
@@ -588,7 +631,7 @@ function RulesTab({ rules, detectorEnabled, enforcers, tripped, act }: { rules: 
                     <option value="enforce">enforce</option>
                   </select>
                 </td>
-                <td className="p-2">
+                <td className="px-2 py-1.5 align-middle">
                   <Switch
                     aria-label={`Enable ${r.name}`}
                     checked={r.enabled}
@@ -619,19 +662,19 @@ function RulesTab({ rules, detectorEnabled, enforcers, tripped, act }: { rules: 
             </thead>
             <tbody>
               {enforcers.map((e) => (
-                <tr key={e.name} className="border-t align-top" data-testid="enforcer-row">
-                  <td className="p-2 font-medium">{e.name}</td>
-                  <td className="p-2">
+                <tr key={e.name} className="border-t" data-testid="enforcer-row">
+                  <td className="px-2 py-1.5 align-middle font-medium">{e.name}</td>
+                  <td className="px-2 py-1.5 align-middle">
                     <Badge variant={e.healthy ? "success" : "destructive"}>{e.healthy ? "healthy" : "unhealthy"}</Badge>
                     {e.last_error && <div className="mt-1 text-xs text-[rgb(var(--ch-danger))]">{e.last_error}</div>}
                   </td>
-                  <td className="p-2">
+                  <td className="px-2 py-1.5 align-middle">
                     <Badge variant={e.mode === "enforce" ? "default" : "info"}>{e.mode}</Badge>
                   </td>
-                  <td className="p-2 text-xs">{e.scopes.join(", ")}</td>
-                  <td className="p-2 text-xs">{e.actions.join(", ")}</td>
-                  <td className="p-2 text-right tabular-nums">{num(e.active_count)}</td>
-                  <td className="whitespace-nowrap p-2 text-xs text-muted-foreground">{e.last_checked ? ago(e.last_checked) : "–"}</td>
+                  <td className="px-2 py-1.5 align-middle text-xs">{e.scopes.join(", ")}</td>
+                  <td className="px-2 py-1.5 align-middle text-xs">{e.actions.join(", ")}</td>
+                  <td className="px-2 py-1.5 align-middle text-right tabular-nums">{num(e.active_count)}</td>
+                  <td className="whitespace-nowrap px-2 py-1.5 align-middle text-xs text-muted-foreground">{e.last_checked ? ago(e.last_checked) : "–"}</td>
                 </tr>
               ))}
             </tbody>
@@ -692,8 +735,8 @@ function AllowlistTab({ entries, act }: { entries: AllowlistEntry[]; act: Action
         <tbody>
           {[...protectedEntries, ...operator].map((e) => (
             <tr key={e.id} className="border-t" data-testid="allowlist-row">
-              <td className="p-2 font-mono">{e.cidr}</td>
-              <td className="p-2">
+              <td className="px-2 py-1.5 align-middle font-mono">{e.cidr}</td>
+              <td className="px-2 py-1.5 align-middle">
                 {e.source === "config" ? (
                   <Badge variant="info" title="Protected: set in configuration and cannot be removed here">
                     protected
@@ -702,9 +745,9 @@ function AllowlistTab({ entries, act }: { entries: AllowlistEntry[]; act: Action
                   <Badge variant="secondary">{e.source}</Badge>
                 )}
               </td>
-              <td className="p-2 text-muted-foreground">{e.comment}</td>
-              <td className="whitespace-nowrap p-2 text-xs text-muted-foreground">{ago(e.created_at)}</td>
-              <td className="p-2 text-right">
+              <td className="px-2 py-1.5 align-middle text-muted-foreground">{e.comment}</td>
+              <td className="whitespace-nowrap px-2 py-1.5 align-middle text-xs text-muted-foreground">{ago(e.created_at)}</td>
+              <td className="px-2 py-1.5 align-middle text-right">
                 {e.source !== "config" && (
                   <Button size="sm" variant="outline" aria-label={`Remove ${e.cidr}`} onClick={() => void act.run(() => api.security.deleteAllowlist(e.id), `${e.cidr} removed`)}>
                     <Trash2 size={13} aria-hidden />
