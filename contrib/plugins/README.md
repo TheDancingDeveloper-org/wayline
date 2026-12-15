@@ -1,6 +1,6 @@
 # Contrib plugins
 
-Five standalone Wayline plugins built only on `pkg/pluginsdk`. None of them
+Six standalone Wayline plugins built only on `pkg/pluginsdk`. None of them
 changes Wayline core, and none carries a hostname, address or secret: every
 endpoint and token comes from the environment. Each is its own `main` package:
 
@@ -207,3 +207,23 @@ GET requests. Prefer a read-only socket proxy that allows only
 `GET /containers/json` and `GET /info`, for example a Tecnativa
 `docker-socket-proxy` with `CONTAINERS=1 INFO=1` and every write and
 `POST=0`, and point `DOCKER_HOST` at it. Run the plugin as a non-root user.
+
+## crowdsec: active LAPI decisions and threat badges
+
+A read-only pull-webhook enricher (or push plugin when `WAYLINE_URL` is set).
+It reads `GET /v1/decisions` from a CrowdSec Local API with a bouncer key
+(`cscli bouncers add wayline -o raw`). `/enrich` matches every entity's IPs
+against all active IP and CIDR decisions and adds `annotation.crowdsec_status`,
+`crowdsec_scenario`, `crowdsec_origin`, `crowdsec_scope`, `crowdsec_duration`,
+`crowdsec_simulated` and an optional `link.crowdsec`. `/sync` emits a capped
+set of `address` entities (local decisions first) with low-priority bindings.
+If the LAPI is unreachable it keeps serving the last good snapshot.
+
+```sh
+CROWDSEC_LAPI_URL=http://crowdsec.example.test:8080 \
+CROWDSEC_API_KEY_FILE=/run/secrets/crowdsec-bouncer-key \
+LISTEN=127.0.0.1:9105 PLUGIN_BEARER_TOKEN_ENV=CROWDSEC_HOOK_TOKEN ./bin/crowdsec
+```
+
+All settings (origin, scenario and simulated filters, entity cap, TLS, push
+mode) are in [`crowdsec/README.md`](crowdsec/README.md).
