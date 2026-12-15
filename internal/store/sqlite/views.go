@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -332,6 +333,14 @@ func (e *estate) direction(src, dst string) string {
 	return ""
 }
 
+// flowKey is one rolled-up flow shape: who talked to whom on which service.
+type flowKey struct {
+	src, dst, proto string
+	port            int
+}
+
+type flowAcc struct{ bytes, flows int64 }
+
 type talkerAcc struct {
 	bytes, flows int64
 	byDir        map[string]int64
@@ -363,12 +372,13 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 	if err != nil {
 		return err
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT bucket / ? * ?, src_ip, dst_ip, SUM(flows), SUM(bytes)
-		FROM flows_rollup_`+res+` WHERE bucket >= ? AND bucket < ? GROUP BY 1, src_ip, dst_ip`, stepSec, stepSec, from, to)
+	rows, err := s.r.QueryContext(ctx, `SELECT bucket / ? * ?, src_ip, dst_ip, dst_port, protocol, SUM(flows), SUM(bytes)
+		FROM flows_rollup_`+res+` WHERE bucket >= ? AND bucket < ? GROUP BY 1, src_ip, dst_ip, dst_port, protocol`, stepSec, stepSec, from, to)
 	if err != nil {
 		return err
 	}
 	talkers := map[string]*talkerAcc{}
+	shapes := map[flowKey]*flowAcc{}
 	bump := func(ip, dir string, flows, bytes int64) {
 		t := talkers[ip]
 		if t == nil {
@@ -382,8 +392,9 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 	d := &o.DirectionTotals
 	for rows.Next() {
 		var bucket, flows, bytes int64
-		var src, dst string
-		if err := rows.Scan(&bucket, &src, &dst, &flows, &bytes); err != nil {
+		var port int
+		var src, dst, proto string
+		if err := rows.Scan(&bucket, &src, &dst, &port, &proto, &flows, &bytes); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -409,6 +420,14 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 		if dir != "" {
 			bump(src, dir, flows, bytes)
 			bump(dst, dir, flows, bytes)
+			k := flowKey{src, dst, proto, port}
+			sh := shapes[k]
+			if sh == nil {
+				sh = &flowAcc{}
+				shapes[k] = sh
+			}
+			sh.bytes += bytes
+			sh.flows += flows
 		}
 	}
 	err = rows.Err()
@@ -470,13 +489,13 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 	if err != nil {
 		return err
 	}
-	o.TopTalkers, err = s.topTalkers(ctx, talkers, names)
+	o.TopTalkers, err = s.topTalkers(ctx, talkers, shapes, names, est)
 	return err
 }
 
 // topTalkers ranks addresses by bytes and names each through the current
 // address bindings. Only the addresses that make the cut are resolved.
-func (s *Store) topTalkers(ctx context.Context, acc map[string]*talkerAcc, ents map[string]plugin.Entity) ([]plugin.TopTalker, error) {
+func (s *Store) topTalkers(ctx context.Context, acc map[string]*talkerAcc, shapes map[flowKey]*flowAcc, ents map[string]plugin.Entity, est *estate) ([]plugin.TopTalker, error) {
 	const limit = 8
 	ips := make([]string, 0, len(acc))
 	for ip := range acc {
@@ -513,7 +532,96 @@ func (s *Store) topTalkers(ctx context.Context, acc map[string]*talkerAcc, ents 
 			t.Name = cmp.Or(ents[b.EntityID].Name, b.Hostname)
 			t.Kind = ents[b.EntityID].Kind
 		}
+		t.Targets, t.TopPorts = talkerDetail(ip, shapes, bound, ents, est)
+		if t.Targets == nil {
+			t.Targets = []plugin.TalkerTarget{}
+		}
+		if t.TopPorts == nil {
+			t.TopPorts = []plugin.TalkerPort{}
+		}
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+// talkerDetail finds the estate addresses ip talked to and the services it
+// used. A return leg carries the client's ephemeral port as its destination,
+// so the flows between one pair of addresses are grouped and credited to the
+// lowest port seen for that pair and protocol, the service side.
+func talkerDetail(ip string, shapes map[flowKey]*flowAcc, bound map[string]plugin.AddressBinding, ents map[string]plugin.Entity, est *estate) ([]model.TalkerTarget, []model.TalkerPort) {
+	type pairKey struct{ peer, proto string }
+	type pairAcc struct {
+		minPort int
+		bytes   int64
+		flows   int64
+	}
+	pairs := map[pairKey]*pairAcc{}
+	peers := map[string]*flowAcc{}
+	for k, v := range shapes {
+		peer := k.dst
+		switch {
+		case k.src == ip && k.dst != ip:
+		case k.dst == ip && k.src != ip:
+			peer = k.src
+		default:
+			continue
+		}
+		pk := pairKey{peer, k.proto}
+		pa := pairs[pk]
+		if pa == nil {
+			pa = &pairAcc{minPort: k.port}
+			pairs[pk] = pa
+		}
+		if k.port > 0 && (pa.minPort == 0 || k.port < pa.minPort) {
+			pa.minPort = k.port
+		}
+		pa.bytes += v.bytes
+		pa.flows += v.flows
+		pe := peers[peer]
+		if pe == nil {
+			pe = &flowAcc{}
+			peers[peer] = pe
+		}
+		pe.bytes += v.bytes
+		pe.flows += v.flows
+	}
+	var targets []model.TalkerTarget
+	for peer, v := range peers {
+		if !est.ours(peer) {
+			continue
+		}
+		t := model.TalkerTarget{IP: peer, Bytes: v.bytes, Flows: v.flows}
+		if b, ok := bound[peer]; ok {
+			t.EntityID = b.EntityID
+			t.Name = cmp.Or(ents[b.EntityID].Name, b.Hostname)
+			t.Kind = ents[b.EntityID].Kind
+		}
+		targets = append(targets, t)
+	}
+	slices.SortFunc(targets, func(a, b model.TalkerTarget) int {
+		return cmp.Or(cmp.Compare(b.Bytes, a.Bytes), strings.Compare(a.IP, b.IP))
+	})
+	targets = targets[:min(len(targets), 3)]
+	ports := map[string]*model.TalkerPort{}
+	for pk, pa := range pairs {
+		if pa.minPort == 0 {
+			continue
+		}
+		label := pk.proto + "/" + strconv.Itoa(pa.minPort)
+		p := ports[label]
+		if p == nil {
+			p = &model.TalkerPort{Port: label}
+			ports[label] = p
+		}
+		p.Bytes += pa.bytes
+		p.Flows += pa.flows
+	}
+	var tp []model.TalkerPort
+	for _, p := range ports {
+		tp = append(tp, *p)
+	}
+	slices.SortFunc(tp, func(a, b model.TalkerPort) int {
+		return cmp.Or(cmp.Compare(b.Bytes, a.Bytes), strings.Compare(a.Port, b.Port))
+	})
+	return targets, tp[:min(len(tp), 3)]
 }

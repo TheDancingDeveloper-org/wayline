@@ -178,6 +178,25 @@ export interface TopTalker {
   direction: Direction | string;
   bytes: number;
   flows: number;
+  /** Estate addresses this talker exchanged the most bytes with. */
+  targets?: TalkerTarget[];
+  /** Service ports used, busiest first, written protocol/port. */
+  top_ports?: TalkerPort[];
+}
+
+export interface TalkerTarget {
+  entity_id?: string;
+  name?: string;
+  kind?: string;
+  ip: string;
+  bytes: number;
+  flows: number;
+}
+
+export interface TalkerPort {
+  port: string;
+  bytes: number;
+  flows: number;
 }
 
 export interface EntityCounts {

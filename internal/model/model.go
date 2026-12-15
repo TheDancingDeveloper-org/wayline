@@ -364,6 +364,27 @@ type TopTalker struct {
 	Direction string `json:"direction"`
 	Bytes     int64  `json:"bytes"`
 	Flows     int64  `json:"flows"`
+	// Targets are the estate addresses this talker exchanged the most bytes
+	// with; TopPorts are the service ports it used, busiest first.
+	Targets  []TalkerTarget `json:"targets"`
+	TopPorts []TalkerPort   `json:"top_ports"`
+}
+
+// TalkerTarget is an estate address a top talker communicated with.
+type TalkerTarget struct {
+	EntityID string `json:"entity_id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	IP       string `json:"ip"`
+	Bytes    int64  `json:"bytes"`
+	Flows    int64  `json:"flows"`
+}
+
+// TalkerPort is a service port, written protocol/port such as tcp/563.
+type TalkerPort struct {
+	Port  string `json:"port"`
+	Bytes int64  `json:"bytes"`
+	Flows int64  `json:"flows"`
 }
 
 // EntityCounts counts entities by the source that reported them and by kind.
