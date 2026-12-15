@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [server, agent]
+        image: [server, agent, plugins]
     steps:
       - uses: actions/checkout@v4
 

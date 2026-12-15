@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -26,9 +28,10 @@ const usage = `usage:
   wayline-server [-config wayline.yaml]
   wayline-server token create -kind agent|plugin -name NAME [-config wayline.yaml]
   wayline-server token revoke -id ID [-config wayline.yaml]
+  wayline-server token ensure -kind agent|plugin -name NAME -out PATH [-config wayline.yaml]
 `
 
-var errBadToken = errors.New("usage: wayline-server token create -kind agent|plugin -name NAME | token revoke -id ID")
+var errBadToken = errors.New("usage: wayline-server token create|ensure -kind agent|plugin -name NAME [-out PATH] | token revoke -id ID")
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -74,6 +77,13 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer func() { _ = store.Close() }()
+	for _, bt := range cfg.Auth.BootstrapTokens {
+		info, err := store.EnsureToken(ctx, plugin.TokenKind(bt.Kind), bt.Name, bt.Token.Reveal())
+		if err != nil {
+			return fmt.Errorf("bootstrap token %q: %w", bt.Name, err)
+		}
+		log.Info("bootstrap token ready", "id", info.ID, "kind", info.Kind, "name", info.Name)
+	}
 	// Connectors write to the store, so they stop (and are waited for)
 	// before it closes: this defer runs before the one above.
 	stopConnectors := runConnectors(ctx, conns, store, log)
@@ -157,6 +167,7 @@ func tokenCmd(args []string, stdout io.Writer) error {
 	kind := fs.String("kind", "", "agent or plugin")
 	name := fs.String("name", "", "token name (the agent or plugin identity)")
 	id := fs.String("id", "", "token id")
+	out := fs.String("out", "", "file to hold the token (ensure)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -179,8 +190,70 @@ func tokenCmd(args []string, stdout io.Writer) error {
 		// The plaintext is shown once, on stdout only, never in logs.
 		_, err = fmt.Fprintf(stdout, "id: %s\nkind: %s\nname: %s\ntoken: %s\n", info.ID, info.Kind, info.Name, tok)
 		return err
+	case "ensure":
+		return ensureTokenFile(ctx, store, plugin.TokenKind(*kind), *name, *out, stdout)
 	case "revoke":
 		return store.RevokeToken(ctx, *id)
 	}
 	return errBadToken
+}
+
+// ensureTokenFile makes path hold a valid token of the given kind and name.
+// A file whose token already verifies is left alone; otherwise a new token is
+// minted and written atomically with mode 0600. The plaintext is never
+// printed.
+func ensureTokenFile(ctx context.Context, store plugin.Store, kind plugin.TokenKind, name, path string, stdout io.Writer) error {
+	if path == "" {
+		return errors.New("token ensure: -out is required")
+	}
+	if kind != plugin.TokenAgent && kind != plugin.TokenPlugin {
+		return errors.New("token ensure: -kind must be agent or plugin")
+	}
+	if name == "" {
+		return errors.New("token ensure: -name is required")
+	}
+	var info plugin.TokenInfo
+	ok := false
+	if b, err := os.ReadFile(path); err == nil {
+		if i, err := store.VerifyToken(ctx, strings.TrimSpace(string(b))); err == nil && i.Kind == kind && i.Name == name {
+			info, ok = i, true
+		}
+	}
+	if !ok {
+		tok, i, err := store.CreateToken(ctx, kind, name)
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(path, []byte(tok+"\n")); err != nil {
+			return err
+		}
+		info = i
+	}
+	_, err := fmt.Fprintf(stdout, "id: %s\nkind: %s\nname: %s\npath: %s\n", info.ID, info.Kind, info.Name, path)
+	return err
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".token-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
