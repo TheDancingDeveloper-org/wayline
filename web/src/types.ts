@@ -459,6 +459,16 @@ export interface SecurityOverview {
   breaker_tripped: string[];
   allowlist_count: number;
   auto_unblock?: boolean;
+  auto_block_min_severity?: AutoBlockSeverity;
+}
+
+/** Lowest severity an enforcing rule blocks on its own; "off" disables auto-block. */
+export type AutoBlockSeverity = "off" | "low" | "medium" | "high" | "critical";
+
+/** GET/PATCH /security/policy. */
+export interface SecurityPolicy {
+  auto_block_min_severity: AutoBlockSeverity;
+  auto_unblock: boolean;
 }
 
 /** Body of POST /security/decisions. */

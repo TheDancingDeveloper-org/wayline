@@ -117,6 +117,26 @@ func (s *Store) UpdateSecurityRule(ctx context.Context, r plugin.SecurityRule) e
 	})
 }
 
+// GetSecuritySetting reads a persisted policy setting.
+func (s *Store) GetSecuritySetting(ctx context.Context, key string) (string, bool, error) {
+	var v string
+	err := s.r.QueryRowContext(ctx, `SELECT value FROM security_settings WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return v, err == nil, err
+}
+
+// SetSecuritySetting persists a policy setting, replacing any earlier value.
+func (s *Store) SetSecuritySetting(ctx context.Context, key, value string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO security_settings (key, value, updated_at) VALUES (?,?,?)
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+			key, value, ns(s.now()))
+		return err
+	})
+}
+
 // --- incidents ---
 
 const incidentCols = `id, rule_id, category, severity, source, target, status, summary, note, domains, sample_paths,

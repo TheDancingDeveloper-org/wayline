@@ -254,3 +254,19 @@ func TestAllowlistAndCounts(t *testing.T) {
 		t.Fatalf("double delete = %v", err)
 	}
 }
+
+func TestSecuritySettings(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	if _, ok, err := s.GetSecuritySetting(ctx, "k"); err != nil || ok {
+		t.Fatalf("unset = %v, %v", ok, err)
+	}
+	for _, v := range []string{"a", "b"} {
+		if err := s.SetSecuritySetting(ctx, "k", v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v, ok, err := s.GetSecuritySetting(ctx, "k"); err != nil || !ok || v != "b" {
+		t.Fatalf("get = %q %v %v", v, ok, err)
+	}
+}

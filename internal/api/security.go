@@ -27,6 +27,8 @@ func (s *Server) routeSecurity(mux *http.ServeMux, op func(http.Handler) http.Ha
 	mux.Handle("GET /api/v1/security/decisions", op(http.HandlerFunc(s.secDecisions)))
 	mux.Handle("POST /api/v1/security/decisions", op(http.HandlerFunc(s.secBlock)))
 	mux.Handle("DELETE /api/v1/security/decisions/{id}", op(http.HandlerFunc(s.secRevoke)))
+	mux.Handle("GET /api/v1/security/policy", op(http.HandlerFunc(s.secPolicy)))
+	mux.Handle("PATCH /api/v1/security/policy", op(http.HandlerFunc(s.secPatchPolicy)))
 	mux.Handle("GET /api/v1/security/rules", op(http.HandlerFunc(s.secRules)))
 	mux.Handle("PATCH /api/v1/security/rules/{id}", op(http.HandlerFunc(s.secPatchRule)))
 	mux.Handle("GET /api/v1/security/allowlist", op(http.HandlerFunc(s.secAllowlist)))
@@ -209,6 +211,30 @@ func (s *Server) secRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": rs, "detector_enabled": s.sec.Enabled()})
+}
+
+func (s *Server) secPolicy(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.sec.Policy(r.Context()))
+}
+
+func (s *Server) secPatchPolicy(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	var body plugin.SecurityPolicyPatch
+	if !decode(w, r, &body) {
+		return
+	}
+	out, err := s.sec.UpdatePolicy(r.Context(), body)
+	if err != nil {
+		s.secFail(w, r, err)
+		return
+	}
+	s.audit(r, "policy", "security")
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) secPatchRule(w http.ResponseWriter, r *http.Request) {

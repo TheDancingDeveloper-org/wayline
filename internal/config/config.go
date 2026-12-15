@@ -128,6 +128,11 @@ type Security struct {
 	// it is false no decision Wayline makes ever expires: new blocks are
 	// permanent until an operator revokes or allowlists them.
 	AutoUnblock *bool `json:"auto_unblock,omitempty"`
+	// AutoBlockMinSeverity is the lowest severity an enforcing rule blocks on
+	// its own: off, low, medium, high or critical. Empty means the default,
+	// medium. It seeds the policy; a change made through the API is stored
+	// and takes precedence over this value.
+	AutoBlockMinSeverity string `json:"auto_block_min_severity,omitempty"`
 	// MaxAutoBlocks caps automatic enforcements per rule within
 	// BreakerWindow before the rule falls back to approve mode.
 	MaxAutoBlocks  int            `json:"max_auto_blocks_per_10m"`
@@ -152,6 +157,26 @@ type SecurityRule struct {
 	// TTLNever marks an explicit ttl of 0, 0s or never: the rule's decisions
 	// are permanent.
 	TTLNever bool `json:"ttl_never,omitempty"`
+}
+
+// DefaultAutoBlockMinSeverity is the threshold when none is configured.
+const DefaultAutoBlockMinSeverity = "medium"
+
+// ValidAutoBlockSeverity reports whether v is an accepted threshold.
+func ValidAutoBlockSeverity(v string) bool {
+	switch v {
+	case "off", "low", "medium", "high", "critical":
+		return true
+	}
+	return false
+}
+
+// AutoBlockSeverity returns the configured threshold, defaulting to medium.
+func (s Security) AutoBlockSeverity() string {
+	if s.AutoBlockMinSeverity == "" {
+		return DefaultAutoBlockMinSeverity
+	}
+	return s.AutoBlockMinSeverity
 }
 
 // AutoUnblockEnabled reports whether decisions may expire by themselves.
@@ -196,6 +221,7 @@ type rawConfig struct {
 		Interval      string   `yaml:"interval"`
 		DefaultTTL    string   `yaml:"default_ttl"`
 		AutoUnblock   *bool    `yaml:"auto_unblock"`
+		AutoBlockMin  string   `yaml:"auto_block_min_severity"`
 		MaxAutoBlocks *int     `yaml:"max_auto_blocks_per_10m"`
 		BreakerWindow string   `yaml:"breaker_window"`
 		ProtectedCIDR []string `yaml:"protected_cidrs"`
@@ -370,6 +396,12 @@ func parseSecurity(raw *rawConfig, c *Config) error {
 	if r.AutoUnblock != nil {
 		v := *r.AutoUnblock
 		sec.AutoUnblock = &v
+	}
+	if v := strings.ToLower(strings.TrimSpace(r.AutoBlockMin)); v != "" {
+		if !ValidAutoBlockSeverity(v) {
+			return errors.New("config: security.auto_block_min_severity must be off, low, medium, high or critical")
+		}
+		sec.AutoBlockMinSeverity = v
 	}
 	if sec.DefaultTTL > MaxSecurityTTL {
 		return errors.New("config: security.default_ttl must be at most 720h")

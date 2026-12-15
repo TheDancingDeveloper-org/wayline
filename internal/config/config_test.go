@@ -322,3 +322,17 @@ func TestSecurityNoAutoUnblock(t *testing.T) {
 		t.Errorf("rule d = %+v", r)
 	}
 }
+
+func TestSecurityAutoBlockMinSeverity(t *testing.T) {
+	c, err := Loader{}.Parse([]byte("security:\n  enabled: true\n"))
+	if err != nil || c.Security.AutoBlockSeverity() != "medium" {
+		t.Fatalf("default = %q, %v", c.Security.AutoBlockSeverity(), err)
+	}
+	c, err = Loader{}.Parse([]byte("security:\n  auto_block_min_severity: High\n"))
+	if err != nil || c.Security.AutoBlockSeverity() != "high" {
+		t.Fatalf("high = %q, %v", c.Security.AutoBlockSeverity(), err)
+	}
+	if _, err := (Loader{}).Parse([]byte("security:\n  auto_block_min_severity: severe\n")); err == nil {
+		t.Fatal("invalid severity accepted")
+	}
+}
