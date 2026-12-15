@@ -99,7 +99,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/entities", opOrPlugin(http.HandlerFunc(s.entities)))
 	mux.Handle("GET /api/v1/domains", op(http.HandlerFunc(s.domains)))
 	mux.Handle("GET /api/v1/flows", opOrPlugin(http.HandlerFunc(s.flows)))
-	mux.Handle("GET /api/v1/http", op(http.HandlerFunc(s.httpEvents)))
+	mux.Handle("GET /api/v1/http", opOrPlugin(http.HandlerFunc(s.httpEvents)))
 	mux.Handle("GET /api/v1/traces", op(http.HandlerFunc(s.traces)))
 	mux.Handle("GET /api/v1/map", op(http.HandlerFunc(s.trafficMap)))
 	mux.Handle("GET /api/v1/hosts", op(http.HandlerFunc(s.hosts)))

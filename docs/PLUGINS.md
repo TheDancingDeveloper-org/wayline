@@ -298,9 +298,10 @@ Two contrib plugins are worked examples:
 
 ### Push detection plugins
 
-A plugin with a `wl_plug_` token may read `GET /api/v1/flows` and `GET
-/api/v1/entities` (the SDK's `ListFlows` and `ListEntities`), so a detection
-plugin can match flows against the topology without an operator token. Agent
+A plugin with a `wl_plug_` token may read `GET /api/v1/flows`, `GET
+/api/v1/entities` and `GET /api/v1/http` (the SDK's `ListFlows`,
+`ListEntities` and `ListHTTPEvents`), so a detection plugin can match flows
+and HTTP events against the topology without an operator token. Agent
 tokens stay refused with 403. The plugin then reports what it found with
 `PushIncidents` (`POST /api/v1/ingest/incidents`).
 

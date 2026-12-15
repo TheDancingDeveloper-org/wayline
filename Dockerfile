@@ -64,7 +64,7 @@ USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/wayline-agent"]
 CMD ["-config", "/etc/wayline/agent.yaml"]
 
-# ---- plugins: contrib plugins (loki-goflow2, cadastre, egressy, k8s, docker, crowdsec, cloudflare-waf, falco-rules) ------------
+# ---- plugins: contrib plugins (loki-goflow2, cadastre, egressy, k8s, docker, crowdsec, cloudflare-waf, falco-rules, sigma-rules) ------------
 FROM go-base AS plugins-build
 ARG TARGETOS
 ARG TARGETARCH
@@ -84,7 +84,9 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-cloudflare-waf ./contrib/plugins/cloudflare-waf && \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-falco-rules ./contrib/plugins/falco-rules
+    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-falco-rules ./contrib/plugins/falco-rules && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-sigma-rules ./contrib/plugins/sigma-rules
 
 FROM gcr.io/distroless/static-debian12:nonroot AS plugins
 COPY --from=plugins-build /out/wayline-plugin-loki-goflow2 /usr/local/bin/wayline-plugin-loki-goflow2
@@ -95,5 +97,6 @@ COPY --from=plugins-build /out/wayline-plugin-docker /usr/local/bin/wayline-plug
 COPY --from=plugins-build /out/wayline-plugin-crowdsec /usr/local/bin/wayline-plugin-crowdsec
 COPY --from=plugins-build /out/wayline-plugin-cloudflare-waf /usr/local/bin/wayline-plugin-cloudflare-waf
 COPY --from=plugins-build /out/wayline-plugin-falco-rules /usr/local/bin/wayline-plugin-falco-rules
+COPY --from=plugins-build /out/wayline-plugin-sigma-rules /usr/local/bin/wayline-plugin-sigma-rules
 USER 65532:65532
 # No default entrypoint: pick a plugin binary as the command.

@@ -92,7 +92,7 @@ var readRoutes = []string{"/api/v1/overview", "/api/v1/entities", "/api/v1/domai
 	"/api/v1/hosts", "/api/v1/http", "/api/v1/traces", "/api/v1/map", "/api/v1/plugins", "/api/v1/anomalies", "/api/v1/config", "/api/v1/unknown"}
 
 // pluginReadable lists read routes a plugin token may call.
-var pluginReadable = map[string]bool{"/api/v1/entities": true, "/api/v1/flows": true}
+var pluginReadable = map[string]bool{"/api/v1/entities": true, "/api/v1/flows": true, "/api/v1/http": true}
 
 var ingestRoutes = map[string]string{
 	"/api/v1/ingest/entities": `{"entities":[{"id":"e1","kind":"host","name":"one"}]}`,
@@ -306,5 +306,19 @@ func TestFlowsDirectionFilter(t *testing.T) {
 	}
 	if r := f.do("GET", "/api/v1/flows?direction=sideways", operatorToken, ""); r.Code != 400 {
 		t.Fatalf("bad direction = %d", r.Code)
+	}
+}
+
+// A plugin token may read HTTP events; an agent token may not.
+func TestPluginTokenReadsHTTPEvents(t *testing.T) {
+	f := newFixture(t, "")
+	if r := f.do("GET", "/api/v1/http", f.plugin, ""); r.Code != 200 {
+		t.Fatalf("plugin token: %d", r.Code)
+	}
+	if r := f.do("GET", "/api/v1/http", f.agent, ""); r.Code != 403 {
+		t.Fatalf("agent token: %d", r.Code)
+	}
+	if r := f.do("GET", "/api/v1/http", "", ""); r.Code != 401 {
+		t.Fatalf("no token: %d", r.Code)
 	}
 }
