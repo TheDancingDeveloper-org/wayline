@@ -31,7 +31,12 @@ const opts = (o: Partial<ViewOptions> = {}): ViewOptions => ({
 });
 const nodeIds = () => screen.getAllByTestId("map-node").map((n) => n.getAttribute("data-node-id"));
 const nodeEl = (id: string) => screen.getAllByTestId("map-node").find((n) => n.getAttribute("data-node-id") === id)!;
-const ready = () => screen.findByTestId("map-canvas");
+const ready = async () => {
+  await screen.findByTestId("map-canvas");
+  await screen.findAllByTestId("map-lane");
+  await screen.findAllByTestId("map-node");
+  await waitFor(() => expect(document.querySelectorAll(".react-flow__edge").length).toBeGreaterThan(0));
+};
 
 beforeEach(() => {
   vi.stubEnv("MODE", "mock");
@@ -162,7 +167,7 @@ describe("Traffic Map page", () => {
     ]);
     expect(screen.getByRole("radio", { name: /active/i })).toHaveAttribute("aria-checked", "true");
     expect(nodeIds()).not.toContain("svc-billing");
-    expect(document.querySelectorAll(".react-flow__edge").length).toBeGreaterThan(0);
+    await waitFor(() => expect(document.querySelectorAll(".react-flow__edge").length).toBeGreaterThan(0));
     expect(screen.getByLabelText("Legend")).toBeInTheDocument();
   });
 
