@@ -322,6 +322,14 @@ ALTER TABLE security_incidents ADD COLUMN hosts_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE security_decisions ADD COLUMN domains_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE security_decisions ADD COLUMN hosts_json TEXT NOT NULL DEFAULT '[]';
 `,
+	// 4: operator-editable security policy settings.
+	`
+CREATE TABLE IF NOT EXISTS security_settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

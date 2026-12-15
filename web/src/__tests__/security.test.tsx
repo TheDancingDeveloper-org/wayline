@@ -445,3 +445,33 @@ describe("helpers", () => {
     for (const [file, text] of Object.entries(src)) expect([file, text.toLowerCase()].join(":")).not.toMatch(/crowdsec|fail2ban/);
   });
 });
+
+describe("auto-block policy", () => {
+  it("renders the severity selector with the current threshold and the auto-unblock state", async () => {
+    at(<Security />);
+    const bar = await screen.findByTestId("policy-bar");
+    const group = within(bar).getByRole("group", { name: "Auto-block severity" });
+    expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["Off", "Low+", "Medium+", "High+", "Critical"]);
+    expect(within(group).getByRole("button", { name: "Medium+" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(bar).getByText(/Auto-unblock off · permanent until revoked/)).toBeInTheDocument();
+  });
+
+  it("PATCHes the policy when a threshold is picked and reflects it", async () => {
+    const spy = vi.spyOn(api.security, "updatePolicy");
+    at(<Security />);
+    const bar = await screen.findByTestId("policy-bar");
+    await userEvent.click(within(bar).getByRole("button", { name: "High+" }));
+    expect(spy).toHaveBeenCalledWith({ auto_block_min_severity: "high" });
+    await waitFor(() => expect(within(screen.getByTestId("policy-bar")).getByRole("button", { name: "High+" })).toHaveAttribute("aria-pressed", "true"));
+    expect(within(screen.getByTestId("policy-bar")).getByRole("button", { name: "Medium+" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("PATCHes auto_unblock from the toggle", async () => {
+    const spy = vi.spyOn(api.security, "updatePolicy");
+    at(<Security />);
+    const bar = await screen.findByTestId("policy-bar");
+    await userEvent.click(within(bar).getByRole("switch", { name: "Auto-unblock" }));
+    expect(spy).toHaveBeenCalledWith({ auto_unblock: true });
+    expect(await within(screen.getByTestId("policy-bar")).findByText(/Auto-unblock on · expire by TTL/)).toBeInTheDocument();
+  });
+});

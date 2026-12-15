@@ -492,3 +492,30 @@ func TestSecurityPermanentDecisionsAndRuleTTLZero(t *testing.T) {
 		t.Fatalf("permanent decision json = %s", b)
 	}
 }
+
+func TestSecurityPolicyEndpoints(t *testing.T) {
+	f := newSecFixture(t, false)
+	var p plugin.SecurityPolicy
+	jsonOf(t, f.do("GET", "/api/v1/security/policy", operatorToken, ""), &p)
+	if p.AutoBlockMinSeverity != "medium" || !p.AutoUnblock {
+		t.Fatalf("default = %+v", p)
+	}
+	for _, body := range []string{`{"auto_block_min_severity":"urgent"}`, `{}`, `{"auto_block_min_severity":""}`} {
+		if r := f.do("PATCH", "/api/v1/security/policy", operatorToken, body); r.Code != http.StatusBadRequest {
+			t.Fatalf("%s = %d", body, r.Code)
+		}
+	}
+	r := f.do("PATCH", "/api/v1/security/policy", operatorToken, `{"auto_block_min_severity":"high","auto_unblock":false}`)
+	jsonOf(t, r, &p)
+	if r.Code != 200 || p.AutoBlockMinSeverity != "high" || p.AutoUnblock {
+		t.Fatalf("patch = %d %+v", r.Code, p)
+	}
+	var ov plugin.SecurityOverview
+	jsonOf(t, f.do("GET", "/api/v1/security/overview", operatorToken, ""), &ov)
+	if ov.AutoBlockMinSeverity != "high" || ov.AutoUnblock {
+		t.Fatalf("overview = %+v", ov)
+	}
+	if r := f.do("PATCH", "/api/v1/security/policy", "", `{"auto_block_min_severity":"off"}`); r.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated = %d", r.Code)
+	}
+}

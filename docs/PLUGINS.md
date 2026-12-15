@@ -223,6 +223,7 @@ security:
   interval: 30s            # detector, expiry sweep and enforcer polling
   default_ttl: 1h          # 0, 0s or never: permanent decisions (implies auto_unblock: false)
   auto_unblock: true       # false: no decision Wayline makes ever expires (default true)
+  auto_block_min_severity: medium  # off|low|medium|high|critical: lowest severity an enforce-mode rule blocks on its own (default medium)
   max_auto_blocks_per_10m: 20
   breaker_window: 10m
   protected_cidrs: [198.51.100.0/24]
@@ -243,6 +244,15 @@ connectors:
     scopes: ip,cidr        # optional filters
     actions: block,challenge
 ```
+
+**Auto-block policy.** `auto_block_min_severity` gates which incidents an
+enforce-mode rule blocks on its own (`medium` blocks medium, high and critical;
+`off` blocks nothing). Lower incidents stay open with a note saying why, and an
+incident that escalates across the threshold is blocked on the pass that sees
+it. Observe and approve rules never auto-block. The setting and `auto_unblock`
+are editable at runtime with `GET/PATCH /api/v1/security/policy` (and from the
+Security page). A saved value is stored in SQLite and wins over the config file
+after a restart; the file only supplies the value until one is saved.
 
 **Permanent decisions.** With `auto_unblock: false` (or `default_ttl: never`) every
 decision Wayline creates is permanent: `expires_at` is omitted, enforcers get

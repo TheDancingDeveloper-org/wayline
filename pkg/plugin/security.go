@@ -206,6 +206,24 @@ type SecurityOverview struct {
 	// AutoUnblock is false when decisions never lapse by themselves and new
 	// blocks are permanent until an operator revokes or allowlists them.
 	AutoUnblock bool `json:"auto_unblock"`
+	// AutoBlockMinSeverity is the lowest severity an enforcing rule blocks
+	// on its own: off, low, medium, high or critical.
+	AutoBlockMinSeverity string `json:"auto_block_min_severity"`
+}
+
+// Auto-block severity thresholds. Off disables automatic blocking.
+const SeverityOff = "off"
+
+// SecurityPolicy is the operator-editable auto-block policy.
+type SecurityPolicy struct {
+	AutoBlockMinSeverity string `json:"auto_block_min_severity"`
+	AutoUnblock          bool   `json:"auto_unblock"`
+}
+
+// SecurityPolicyPatch is a partial policy change; nil fields are kept.
+type SecurityPolicyPatch struct {
+	AutoBlockMinSeverity *string `json:"auto_block_min_severity"`
+	AutoUnblock          *bool   `json:"auto_unblock"`
 }
 
 // EnforceRequest is the body of an enforcer's POST /enforce.
@@ -410,4 +428,10 @@ type SecurityStore interface {
 	DeleteAllowlist(ctx context.Context, id string) error
 
 	SecurityCounts(ctx context.Context) (SecurityCounts, error)
+
+	// GetSecuritySetting reads a persisted policy setting; ok is false when
+	// it was never set.
+	GetSecuritySetting(ctx context.Context, key string) (value string, ok bool, err error)
+	// SetSecuritySetting persists a policy setting.
+	SetSecuritySetting(ctx context.Context, key, value string) error
 }

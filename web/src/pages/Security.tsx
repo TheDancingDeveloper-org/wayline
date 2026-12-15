@@ -30,6 +30,7 @@ import type {
   RuleMode,
   SecurityDecision,
   SecurityIncident,
+  AutoBlockSeverity,
   SecurityOverview,
   SecurityRule,
 } from "../types";
@@ -305,6 +306,11 @@ function IncidentsTab({ incidents, act, autoUnblock }: { incidents: SecurityInci
                   </span>
                 </span>
                 <span className="text-sm text-muted-foreground">{i.summary}</span>
+                {i.status === "open" && i.note && (
+                  <span className="text-xs text-[rgb(var(--ch-warning,var(--ch-fg)))]" data-testid="incident-note">
+                    {i.note}
+                  </span>
+                )}
                 {i.sample_paths.length > 0 && (
                   <span className="truncate font-mono text-xs text-muted-foreground">{i.sample_paths.slice(0, 3).join("  ")}</span>
                 )}
@@ -714,6 +720,52 @@ function AllowlistTab({ entries, act }: { entries: AllowlistEntry[]; act: Action
   );
 }
 
+// ------------------------------------------------------------------ policy
+
+const SEVERITY_CHOICES: { value: AutoBlockSeverity; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "low", label: "Low+" },
+  { value: "medium", label: "Medium+" },
+  { value: "high", label: "High+" },
+  { value: "critical", label: "Critical" },
+];
+
+function PolicyBar({ minSeverity, autoUnblock, act }: { minSeverity: AutoBlockSeverity; autoUnblock: boolean; act: Actions }) {
+  return (
+    <section className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-lg border p-3" aria-label="Auto-block policy" data-testid="policy-bar">
+      <div className="flex flex-col gap-1">
+        <h2 className="text-sm font-semibold">Auto-block policy</h2>
+        <p className="text-xs text-muted-foreground">
+          {minSeverity === "off"
+            ? "Nothing is blocked automatically; incidents wait for review."
+            : `Rules in enforce mode block incidents of ${minSeverity} severity or higher; lower ones stay open for review.`}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Auto-block severity">
+        {SEVERITY_CHOICES.map((c) => (
+          <Button
+            key={c.value}
+            size="sm"
+            variant={minSeverity === c.value ? "default" : "outline"}
+            aria-pressed={minSeverity === c.value}
+            onClick={() => minSeverity !== c.value && void act.run(() => api.security.updatePolicy({ auto_block_min_severity: c.value }), `Auto-block threshold: ${c.label}`)}
+          >
+            {c.label}
+          </Button>
+        ))}
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <Switch
+          aria-label="Auto-unblock"
+          checked={autoUnblock}
+          onChange={(e) => void act.run(() => api.security.updatePolicy({ auto_unblock: e.target.checked }), `Auto-unblock ${e.target.checked ? "on" : "off"}`)}
+        />
+        <span>{autoUnblock ? "Auto-unblock on · expire by TTL" : "Auto-unblock off · permanent until revoked"}</span>
+      </label>
+    </section>
+  );
+}
+
 // --------------------------------------------------------------------- page
 
 interface Actions {
@@ -810,6 +862,7 @@ export function Security() {
                   </span>
                 </div>
               )}
+              <PolicyBar minSeverity={o.auto_block_min_severity ?? "medium"} autoUnblock={o.auto_unblock ?? true} act={act} />
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <DashboardMetricCard label="Active decisions" icon={<Gavel size={16} />} value={num(o.active_decisions)} detail="blocked or challenged now" tone={o.active_decisions > 0 ? "warning" : "success"} />
                 <DashboardMetricCard label="Open incidents" icon={<ShieldAlert size={16} />} value={num(o.open_incidents)} detail="awaiting a decision" tone={o.open_incidents > 0 ? "warning" : "success"} />

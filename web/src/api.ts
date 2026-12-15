@@ -9,6 +9,7 @@ import type {
   SecurityDecision,
   SecurityIncident,
   SecurityOverview,
+  SecurityPolicy,
   SecurityRule,
   DedupFlow,
   DomainSummary,
@@ -131,6 +132,8 @@ export const api = {
       get<{ decisions: SecurityDecision[] }>("security/decisions", { status: o.status, target: o.target, limit: 500 }),
     createDecision: (b: BlockRequest) => request<SecurityDecision>("POST", "security/decisions", {}, b),
     revokeDecision: (id: string) => request<SecurityDecision>("DELETE", `security/decisions/${encodeURIComponent(id)}`),
+    policy: () => get<SecurityPolicy>("security/policy"),
+    updatePolicy: (patch: Partial<SecurityPolicy>) => request<SecurityPolicy>("PATCH", "security/policy", {}, patch),
     rules: () => get<{ rules: SecurityRule[]; detector_enabled: boolean }>("security/rules"),
     updateRule: (id: string, patch: { enabled?: boolean; mode?: string; ttl_sec?: number }) =>
       request<SecurityRule>("PATCH", `security/rules/${encodeURIComponent(id)}`, {}, patch),

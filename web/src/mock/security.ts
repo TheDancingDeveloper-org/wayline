@@ -9,6 +9,7 @@ import type {
   SecurityDecision,
   SecurityIncident,
   SecurityOverview,
+  SecurityPolicy,
   SecurityRule,
 } from "../types";
 import {
@@ -30,10 +31,12 @@ interface State {
   decisions: SecurityDecision[];
   allowlist: AllowlistEntry[];
   enforcers: EnforcerStatus[];
+  policy: SecurityPolicy;
   seq: number;
 }
 
 const fresh = (): State => ({
+  policy: { auto_block_min_severity: "medium", auto_unblock: false },
   rules: structuredClone(securityRules),
   incidents: structuredClone(securityIncidents),
   decisions: structuredClone(securityDecisions),
@@ -136,7 +139,8 @@ function overview(): SecurityOverview {
     enforcers_healthy: state.enforcers.filter((e) => e.healthy).length,
     breaker_tripped: [],
     allowlist_count: state.allowlist.length,
-    auto_unblock: false,
+    auto_unblock: state.policy.auto_unblock,
+    auto_block_min_severity: state.policy.auto_block_min_severity,
   };
 }
 
@@ -232,6 +236,16 @@ export function mockSecurity(method: string, path: string, q: Record<string, unk
         for (const r of d.receipts) if (r.status === "applied") r.status = "revoked";
       }
       return ok(d);
+    }
+    case "GET policy":
+      return ok(state.policy);
+    case "PATCH policy": {
+      if (b.auto_block_min_severity !== undefined && !["off", "low", "medium", "high", "critical"].includes(str(b.auto_block_min_severity)))
+        return err(400, "auto_block_min_severity must be off, low, medium, high or critical");
+      if (b.auto_block_min_severity === undefined && typeof b.auto_unblock !== "boolean") return err(400, "nothing to change");
+      if (b.auto_block_min_severity !== undefined) state.policy.auto_block_min_severity = b.auto_block_min_severity as SecurityPolicy["auto_block_min_severity"];
+      if (typeof b.auto_unblock === "boolean") state.policy.auto_unblock = b.auto_unblock;
+      return ok(state.policy);
     }
     case "GET rules":
       return ok({ rules: state.rules, detector_enabled: true });

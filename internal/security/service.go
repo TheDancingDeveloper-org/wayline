@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/TheDancingDeveloper-org/wayline/internal/config"
@@ -44,8 +45,6 @@ type Service struct {
 	breaker *Breaker
 	log     *slog.Logger
 	clock   func() time.Time
-	// autoUnblock is false when Wayline's own decisions never lapse.
-	autoUnblock bool
 }
 
 // New builds a Service. It rejects configuration for rules that do not exist.
@@ -63,7 +62,7 @@ func New(o Options) (*Service, error) {
 	if cfg.DefaultTTL <= 0 {
 		cfg.DefaultTTL = config.DefaultSecurityTTL
 	}
-	s := &Service{store: o.Store, cfg: cfg, autoUnblock: cfg.AutoUnblockEnabled(), disp: o.Dispatcher, log: o.Logger, clock: o.Now,
+	s := &Service{store: o.Store, cfg: cfg, disp: o.Dispatcher, log: o.Logger, clock: o.Now,
 		breaker: NewBreaker(cfg.MaxAutoBlocks, cfg.BreakerWindow)}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -108,6 +107,47 @@ func newID(prefix string) string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return prefix + hex.EncodeToString(b)
+}
+
+// Settings keys of the persisted policy.
+const (
+	settingAutoBlockMin = "auto_block_min_severity"
+	settingAutoUnblock  = "auto_unblock"
+)
+
+// Policy returns the live auto-block policy. A value saved through the API
+// wins; otherwise the configuration (or its default) applies. It is read on
+// every use, so a change takes effect on the next detection tick.
+func (s *Service) Policy(ctx context.Context) plugin.SecurityPolicy {
+	p := plugin.SecurityPolicy{AutoBlockMinSeverity: s.cfg.AutoBlockSeverity(), AutoUnblock: s.cfg.AutoUnblockEnabled()}
+	if v, ok, err := s.store.GetSecuritySetting(ctx, settingAutoBlockMin); err == nil && ok && config.ValidAutoBlockSeverity(v) {
+		p.AutoBlockMinSeverity = v
+	}
+	if v, ok, err := s.store.GetSecuritySetting(ctx, settingAutoUnblock); err == nil && ok {
+		p.AutoUnblock = v == "true"
+	}
+	return p
+}
+
+// UpdatePolicy validates and persists a policy change and returns the result.
+func (s *Service) UpdatePolicy(ctx context.Context, patch plugin.SecurityPolicyPatch) (plugin.SecurityPolicy, error) {
+	if patch.AutoBlockMinSeverity != nil && !config.ValidAutoBlockSeverity(*patch.AutoBlockMinSeverity) {
+		return plugin.SecurityPolicy{}, invalidf("auto_block_min_severity must be off, low, medium, high or critical")
+	}
+	if patch.AutoBlockMinSeverity == nil && patch.AutoUnblock == nil {
+		return plugin.SecurityPolicy{}, invalidf("nothing to change")
+	}
+	if patch.AutoBlockMinSeverity != nil {
+		if err := s.store.SetSecuritySetting(ctx, settingAutoBlockMin, *patch.AutoBlockMinSeverity); err != nil {
+			return plugin.SecurityPolicy{}, err
+		}
+	}
+	if patch.AutoUnblock != nil {
+		if err := s.store.SetSecuritySetting(ctx, settingAutoUnblock, strconv.FormatBool(*patch.AutoUnblock)); err != nil {
+			return plugin.SecurityPolicy{}, err
+		}
+	}
+	return s.Policy(ctx), nil
 }
 
 // Seed stores the configured allowlist and, when the detector is enabled, the
@@ -227,7 +267,7 @@ type decisionSpec struct {
 // expiryFor returns when a decision created now lapses, or the zero time for a
 // permanent one. With auto_unblock off every decision is permanent.
 func (s *Service) expiryFor(now time.Time, sp decisionSpec) time.Time {
-	if !s.autoUnblock || sp.Permanent {
+	if !s.Policy(context.Background()).AutoUnblock || sp.Permanent {
 		return time.Time{}
 	}
 	d := sp.TTL
@@ -409,7 +449,7 @@ func (s *Service) IncidentAction(ctx context.Context, id, action string) (plugin
 		rule, err := s.store.GetSecurityRule(ctx, inc.RuleID)
 		if errors.Is(err, plugin.ErrNotFound) {
 			rule = plugin.SecurityRule{Action: plugin.ActionBlock, TTLSec: int(s.cfg.DefaultTTL.Seconds())}
-			if !s.autoUnblock {
+			if !s.Policy(ctx).AutoUnblock {
 				rule.TTLSec = 0
 			}
 		} else if err != nil {
@@ -539,9 +579,10 @@ func (s *Service) Overview(ctx context.Context) (plugin.SecurityOverview, error)
 	if err != nil {
 		return plugin.SecurityOverview{}, err
 	}
+	pol := s.Policy(ctx)
 	o := plugin.SecurityOverview{ActiveDecisions: c.ActiveDecisions, OpenIncidents: c.OpenIncidents,
 		PendingApprovals: c.PendingApprovals, AllowlistCount: c.Allowlist, BreakerTripped: s.breaker.TrippedRules(s.now()),
-		AutoUnblock: s.autoUnblock}
+		AutoUnblock: pol.AutoUnblock, AutoBlockMinSeverity: pol.AutoBlockMinSeverity}
 	for _, e := range s.disp.Statuses() {
 		o.EnforcersTotal++
 		if e.Healthy {

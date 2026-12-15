@@ -543,6 +543,14 @@ func (s *Service) autoEnforce(ctx context.Context, r plugin.SecurityRule, inc pl
 	hold := func(note string) error {
 		return s.store.UpdateIncidentStatus(ctx, inc.ID, plugin.IncidentOpen, "", note)
 	}
+	// The severity gate runs on every pass, so an incident that escalates
+	// across the threshold is blocked on the pass that sees it.
+	switch floor := s.Policy(ctx).AutoBlockMinSeverity; {
+	case floor == plugin.SeverityOff:
+		return hold("auto-block disabled by policy")
+	case severityRank(inc.Severity) < severityRank(floor):
+		return hold(fmt.Sprintf("below auto-block threshold (%s)", floor))
+	}
 	if err := s.gate.Check(ctx, inc.Target, true); err != nil {
 		var ref *Refusal
 		if asRefusal(err, &ref) {
