@@ -1,6 +1,6 @@
 # Contrib plugins
 
-Six standalone Wayline plugins built only on `pkg/pluginsdk`. None of them
+Seven standalone Wayline plugins built only on `pkg/pluginsdk`. None of them
 changes Wayline core, and none carries a hostname, address or secret: every
 endpoint and token comes from the environment. Each is its own `main` package:
 
@@ -210,7 +210,8 @@ GET requests. Prefer a read-only socket proxy that allows only
 
 ## crowdsec: active LAPI decisions and threat badges
 
-A read-only pull-webhook enricher (or push plugin when `WAYLINE_URL` is set).
+A pull-webhook enricher (or push plugin when `WAYLINE_URL` is set), read-only
+unless you opt in to the enforcer below.
 It reads `GET /v1/decisions` from a CrowdSec Local API with a bouncer key
 (`cscli bouncers add wayline -o raw`). `/enrich` matches every entity's IPs
 against all active IP and CIDR decisions and adds `annotation.crowdsec_status`,
@@ -227,3 +228,36 @@ LISTEN=127.0.0.1:9105 PLUGIN_BEARER_TOKEN_ENV=CROWDSEC_HOOK_TOKEN ./bin/crowdsec
 
 All settings (origin, scenario and simulated filters, entity cap, TLS, push
 mode) are in [`crowdsec/README.md`](crowdsec/README.md).
+
+The same decisions are also pushed as generic Wayline security decisions
+(`PushDecisions`), so they appear on the `/security` page: in push mode, or
+when both `LISTEN` and `WAYLINE_URL` are set (a sidecar serves `/sync` and
+`/enrich` and feeds `/api/v1/ingest/decisions`).
+
+**Opt-in enforcer.** With `CROWDSEC_ENFORCE_ENABLED=true` (default `false`) and
+a LAPI watcher login (`CROWDSEC_MACHINE_LOGIN` plus
+`CROWDSEC_MACHINE_PASSWORD_FILE` or `_ENV`) the plugin also serves
+`GET /status`, `POST /enforce` and `POST /revoke`, creating and deleting
+`origin: wayline` decisions. Disabled, `/enforce` and `/revoke` answer 501.
+Register it as a `type: enforcer` connector; see
+[`crowdsec/README.md`](crowdsec/README.md).
+
+## cloudflare-waf: Cloudflare enforcer
+
+An enforcer plugin (`pluginsdk.EnforcerHandler`) that applies Wayline block
+and challenge decisions on Cloudflare with the standard library only. Two
+modes:
+
+- `list` (recommended): items of an account Custom IP List. Create one WAF
+  custom rule that matches the list and it protects every zone.
+- `access_rule`: zone or account IP Access Rules (`block`, `managed_challenge`).
+
+```sh
+CLOUDFLARE_ACCOUNT_ID=<account id> CLOUDFLARE_LIST_NAME=wayline \
+CLOUDFLARE_WAF_TOKEN_FILE=/run/secrets/cloudflare-waf-token \
+LISTEN=127.0.0.1:9106 PLUGIN_BEARER_TOKEN_ENV=CLOUDFLARE_HOOK_TOKEN ./bin/cloudflare-waf
+```
+
+It refuses private, loopback, CGNAT/Tailscale, link-local and multicast
+targets, and CIDRs wider than /24 (IPv4) or /48 (IPv6), before it calls
+Cloudflare. All settings are in [`cloudflare-waf/README.md`](cloudflare-waf/README.md).

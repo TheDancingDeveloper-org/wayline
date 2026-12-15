@@ -1,9 +1,13 @@
 // Command crowdsec is a Wayline plugin that surfaces active CrowdSec
-// decisions. It is read-only: it only calls GET /v1/decisions on the CrowdSec
-// Local API with a bouncer key.
+// decisions. By default it is read-only: it only calls GET /v1/decisions on
+// the CrowdSec Local API with a bouncer key.
 //
 // Pull-webhook mode (default) serves GET /sync and POST /enrich. Push mode
-// runs when WAYLINE_URL is set: it registers and pushes topology.
+// runs when WAYLINE_URL is set and LISTEN is not: it registers, pushes
+// topology and pushes the decisions as generic Wayline security decisions.
+// With both WAYLINE_URL and LISTEN set it serves the webhook and pushes only
+// the decisions. With CROWDSEC_ENFORCE_ENABLED=true it also serves the
+// enforcer routes (GET /status, POST /enforce, POST /revoke).
 //
 // Environment:
 //
@@ -20,6 +24,15 @@
 //	CROWDSEC_PUBLIC_URL          optional URL for the "crowdsec" deep link
 //	CROWDSEC_TTL                 decision cache lifetime (default 30s)
 //	CROWDSEC_INTERVAL            push interval (default 60s)
+//
+// Opt-in enforcement (off by default):
+//
+//	CROWDSEC_ENFORCE_ENABLED     serve /enforce and /revoke (default false)
+//	CROWDSEC_MACHINE_LOGIN       LAPI watcher (machine) login
+//	CROWDSEC_MACHINE_PASSWORD_FILE  file holding the machine password
+//	CROWDSEC_MACHINE_PASSWORD_ENV   name of the variable holding it
+//	                             (default CROWDSEC_MACHINE_PASSWORD)
+//	CROWDSEC_SIMULATED           create simulated decisions (default false)
 //
 // Pull mode:
 //
@@ -67,6 +80,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var client *pluginsdk.Client
 	if waylineURL := os.Getenv("WAYLINE_URL"); waylineURL != "" {
 		envName := os.Getenv("WAYLINE_PLUGIN_TOKEN_ENV")
 		if envName == "" {
@@ -76,9 +90,16 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		client, err := pluginsdk.NewClient(waylineURL, tok)
-		if err != nil {
+		if client, err = pluginsdk.NewClient(waylineURL, tok); err != nil {
 			return err
+		}
+	}
+	addr := os.Getenv("LISTEN")
+
+	// Push mode: WAYLINE_URL without LISTEN. Topology and decisions are pushed.
+	if client != nil && addr == "" {
+		if cfg.EnforceEnabled {
+			return errors.New("CROWDSEC_ENFORCE_ENABLED needs LISTEN: Wayline calls the enforcer over HTTP")
 		}
 		if _, err := client.Register(ctx, pluginsdk.Manifest{
 			Name: "crowdsec", Kind: "enricher", Version: "1.0.0", Capabilities: []string{"entities"},
@@ -86,6 +107,7 @@ func run() error {
 			return err
 		}
 		slog.Info("crowdsec plugin pushing", "interval", cfg.Interval.String())
+		go RunDecisionPush(ctx, p, client, cfg.Interval, slog.Default())
 		RunPush(ctx, p, client, cfg.Interval, slog.Default())
 		return nil
 	}
@@ -94,13 +116,30 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	addr := os.Getenv("LISTEN")
+	var enf pluginsdk.Enforcer
+	if e, err := NewEnforcer(cfg, p); err != nil {
+		return err
+	} else if e != nil {
+		if !tok.IsSet() {
+			return errors.New("PLUGIN_BEARER_TOKEN_FILE or PLUGIN_BEARER_TOKEN_ENV is required when the enforcer is enabled")
+		}
+		enf = e
+	}
 	if addr == "" {
 		addr = "127.0.0.1:9105"
 	}
+	if client != nil {
+		// Sidecar: Wayline pulls /sync and /enrich; decisions are pushed.
+		if _, err := client.Register(ctx, pluginsdk.Manifest{
+			Name: "crowdsec", Kind: "enricher", Version: Version, Capabilities: []string{"enrich"},
+		}); err != nil {
+			slog.Warn("crowdsec plugin registration failed", "err", err)
+		}
+		go RunDecisionPush(ctx, p, client, cfg.Interval, slog.Default())
+	}
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           &pluginsdk.EnricherHandler{Token: tok, Syncer: p, Enricher: p},
+		Handler:           NewHandler(p, enf, tok),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -109,7 +148,7 @@ func run() error {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
-	slog.Info("crowdsec plugin listening", "addr", addr)
+	slog.Info("crowdsec plugin listening", "addr", addr, "enforce", enf != nil, "decision_push", client != nil)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
