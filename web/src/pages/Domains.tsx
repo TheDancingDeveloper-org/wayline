@@ -9,13 +9,10 @@ import { RangeSelect } from "../components/RangeSelect";
 import { RequestTraceDrawer } from "../components/RequestTraceDrawer";
 import { ago, num } from "../format";
 import { useLoad } from "../hooks";
-import type { DomainSummary, Entity, EntitiesResponse, RangeKey, SecurityIncident } from "../types";
+import type { DomainSummary, Entity, EntitiesResponse, RangeKey, RequestTrace, SecurityIncident } from "../types";
 
-/** Declared hop chain for a domain: Domain -> Edge Proxy -> Upstream -> Landing. */
-export function declaredChain(host: string, topo: EntitiesResponse): Entity[] {
+function followEdges(start: Entity, topo: EntitiesResponse): Entity[] {
   const byId = new Map(topo.entities.map((e) => [e.id, e]));
-  const start = topo.entities.find((e) => e.kind === "domain" && e.name === host);
-  if (!start) return [];
   const chain = [start];
   const seen = new Set([start.id]);
   for (let cur = start; ; ) {
@@ -27,6 +24,42 @@ export function declaredChain(host: string, topo: EntitiesResponse): Entity[] {
     cur = next;
   }
   return chain;
+}
+
+/**
+ * Declared hop chain for a domain: Domain -> Edge Proxy -> Upstream -> Landing.
+ * With no exact domain entity carrying edges, falls back to the nearest wildcard
+ * DNS record (foo.bar.example.com -> *.bar.example.com -> *.example.com).
+ */
+export function declaredChain(host: string, topo: EntitiesResponse): Entity[] {
+  const domains = topo.entities.filter((e) => e.kind === "domain");
+  const hasEdges = (e: Entity) => topo.edges.some((x) => x.from_entity_id === e.id);
+  const exact = domains.find((e) => e.name === host);
+  if (exact && hasEdges(exact)) return followEdges(exact, topo);
+  const labels = host.split(".");
+  for (let i = 1; i < labels.length - 1; i++) {
+    const wild = `*.${labels.slice(i).join(".")}`;
+    const hit = domains.find((e) => e.name === wild && hasEdges(e));
+    if (hit) return followEdges(hit, topo);
+  }
+  return exact ? [exact] : [];
+}
+
+/** Hop chain taken from the newest live trace for a host, or [] when none. */
+export function observedChain(host: string, traces: RequestTrace[], topo: EntitiesResponse): string[] {
+  let best: { t: number; names: string[] } | undefined;
+  for (const tr of traces) {
+    if (tr.host !== host || tr.hops.length === 0) continue;
+    const t = Math.max(...tr.hops.map((h) => Date.parse(h.time) || 0));
+    if (best && t <= best.t) continue;
+    const names: string[] = [];
+    for (const h of [...tr.hops].sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0))) {
+      const name = (h.entity_id && topo.entities.find((e) => e.id === h.entity_id)?.name) || h.observer;
+      if (names[names.length - 1] !== name) names.push(name);
+    }
+    best = { t, names };
+  }
+  return best?.names ?? [];
 }
 
 /** Incidents that still matter (not dismissed or allowlisted) naming a domain. */
@@ -100,7 +133,9 @@ export function Domains() {
               ) : (
                 <ul className="flex flex-col gap-2">
                   {rows.map((d) => {
-                    const chain = declaredChain(d.host, topo);
+                    const declared = declaredChain(d.host, topo);
+                    const chain = declared.length > 1 ? declared : [];
+                    const observed = chain.length === 0 ? observedChain(d.host, traces, topo) : [];
                     const flagged = incidentsFor(d.host, incidents);
                     const blocked = new Set(flagged.map((i) => i.target).filter((t) => decisions.some((x) => x.target === t)));
                     return (
@@ -130,7 +165,18 @@ export function Domains() {
                           <Breakdown d={d} />
                         </button>
                         <div className="flex flex-wrap items-center gap-1 border-t px-3 py-2 text-sm" aria-label={`Route for ${d.host}`}>
-                          {chain.length === 0 ? (
+                          {chain.length === 0 && observed.length > 0 ? (
+                            <>
+                              <Badge variant="secondary">observed</Badge>
+                              <span className="sr-only">Observed:</span>
+                              {observed.map((name, i) => (
+                                <span key={`${i}:${name}`} className="flex items-center gap-1">
+                                  {i > 0 && <ChevronRight size={14} className="text-muted-foreground" aria-hidden />}
+                                  <Badge variant="outline">{name}</Badge>
+                                </span>
+                              ))}
+                            </>
+                          ) : chain.length === 0 ? (
                             <span className="text-muted-foreground">No declared route</span>
                           ) : (
                             chain.map((e, i) => (
