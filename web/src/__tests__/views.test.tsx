@@ -224,7 +224,7 @@ describe("Domains & Request Trace drawer", () => {
     at(<Domains />);
     await userEvent.click(await screen.findByRole("button", { name: /app\.example\.test/ }));
     expect(await screen.findAllByTestId("trace-hop")).toHaveLength(3);
-    await userEvent.click(screen.getByRole("tab", { name: "/login" }));
+    await userEvent.click(screen.getByRole("tab", { name: /\/login/ }));
     const hops = screen.getAllByTestId("trace-hop");
     expect(hops).toHaveLength(2);
     expect(hops[0]).toHaveTextContent("502");
