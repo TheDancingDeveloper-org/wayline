@@ -217,6 +217,79 @@ describe("Traffic Map page", () => {
     expect(nodeEl("lan-tv").className).toContain("opacity-25");
   });
 
+  it("wraps the page in a PageContainer scroller and sizes the canvas with dvh", async () => {
+    const { container } = at(<TrafficMap />);
+    await ready();
+    const scroller = container.querySelector(".app-scroll");
+    expect(scroller).toHaveClass("overflow-y-auto");
+    expect(scroller).toContainElement(screen.getByTestId("map-canvas"));
+    expect(screen.getByTestId("map-canvas").className).toContain("h-[62dvh]");
+    expect(screen.getByTestId("map-canvas").className).toContain("md:h-[calc(100dvh-14rem)]");
+  });
+
+  it("is pan-first: nodes are not draggable until Arrange is on", async () => {
+    at(<TrafficMap />);
+    await ready();
+    const draggable = () => nodeEl("host-app").closest(".react-flow__node")!.classList.contains("draggable");
+    const arrange = screen.getByRole("button", { name: /Arrange/ });
+    expect(arrange).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("map-canvas")).toHaveAttribute("data-arrange", "false");
+    expect(draggable()).toBe(false);
+    await userEvent.click(arrange);
+    expect(arrange).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(draggable()).toBe(true));
+    await userEvent.click(arrange);
+    await waitFor(() => expect(draggable()).toBe(false));
+  });
+
+  it("collapses filters behind a Filters toggle on small screens and counts active filters", async () => {
+    at(<TrafficMap />);
+    await ready();
+    const toggle = screen.getByRole("button", { name: /Filters/ });
+    const panel = document.getElementById("map-filters")!;
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(panel).toHaveClass("hidden", "md:flex");
+    expect(screen.queryByTestId("filter-count")).toBeNull();
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(panel).toHaveClass("flex");
+    expect(panel).not.toHaveClass("hidden");
+    await userEvent.click(within(screen.getByRole("group", { name: "Tiers" })).getByRole("button", { name: "Cloudflare Domains" }));
+    expect(screen.getByTestId("filter-count")).toHaveTextContent("1");
+    await userEvent.click(toggle);
+    expect(panel).toHaveClass("hidden");
+  });
+
+  it("hides the minimap below md and keeps it for md+", async () => {
+    at(<TrafficMap />);
+    await ready();
+    const mini = document.querySelector(".react-flow__minimap")!;
+    expect(mini).toHaveClass("hidden", "md:block");
+  });
+
+  it("ignores touch-emulated hover so a tap cannot leave a route dimmed", async () => {
+    at(<TrafficMap />);
+    await ready();
+    const el = nodeEl("dom-blog");
+    fireEvent.pointerDown(el, { pointerType: "touch" });
+    fireEvent.mouseEnter(el); // emulated hover after a tap, never followed by mouseleave
+    expect(nodeEl("lan-tv").dataset.dimmed).toBe("false");
+    // A real mouse still dims off-route nodes.
+    fireEvent.pointerDown(el, { pointerType: "mouse" });
+    fireEvent.mouseLeave(el);
+    fireEvent.mouseEnter(el);
+    await waitFor(() => expect(nodeEl("lan-tv").dataset.dimmed).toBe("true"));
+  });
+
+  it("opens the inspector when a node is tapped", async () => {
+    at(<TrafficMap />);
+    await ready();
+    const el = nodeEl("host-app");
+    fireEvent.pointerDown(el, { pointerType: "touch" });
+    fireEvent.click(el);
+    expect(within(await screen.findByRole("dialog")).getByRole("heading", { name: "app-01" })).toBeInTheDocument();
+  });
+
   it("inspects a host node: metrics, IPs, safe Netdata link, hops and traces", async () => {
     at(<TrafficMap />);
     await ready();

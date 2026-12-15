@@ -34,6 +34,26 @@ describe("shell", () => {
   });
 });
 
+describe("page scrolling", () => {
+  // AppShell's <main> is overflow-hidden; every page must bring its own scroller.
+  const pages: [string, React.ReactElement][] = [
+    ["Overview", <Overview key="o" />],
+    ["Domains", <Domains key="d" />],
+    ["Flows", <Flows key="f" />],
+    ["Hosts", <Hosts key="h" />],
+    ["Plugins", <Plugins key="p" />],
+  ];
+  it.each(pages)("%s renders inside a PageContainer scroll wrapper", async (_name, ui) => {
+    const { container } = at(ui);
+    await screen.findByRole("heading", { level: 1 });
+    const scroller = container.querySelector(".app-scroll");
+    expect(scroller).not.toBeNull();
+    expect(scroller).toHaveClass("overflow-y-auto", "flex-1");
+    expect(scroller!.firstElementChild).toHaveClass("p-4");
+    expect(container.firstElementChild).toBe(scroller);
+  });
+});
+
 describe("Overview", () => {
   it("shows KPIs, top domains and anomalies, and re-queries on range change", async () => {
     at(<Overview />);
