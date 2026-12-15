@@ -149,6 +149,10 @@ type FlowEvent struct {
 	DurationMS int64     `json:"duration_ms,omitempty"`
 	Direction  string    `json:"direction,omitempty"`
 	ConnCount  int64     `json:"conn_count,omitempty"`
+	// SrcHost and DstHost are reverse-DNS names the server adds when it
+	// serves a flow. They are never stored.
+	SrcHost string `json:"src_host,omitempty"`
+	DstHost string `json:"dst_host,omitempty"`
 }
 
 // Flow directions.
@@ -357,10 +361,12 @@ type OverviewPoint struct {
 // TopTalker is an address that moved a lot of traffic, with the entity that
 // holds it when one is known.
 type TopTalker struct {
-	EntityID  string `json:"entity_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Kind      string `json:"kind,omitempty"`
-	IP        string `json:"ip"`
+	EntityID string `json:"entity_id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	IP       string `json:"ip"`
+	// Hostname is a reverse-DNS name, set only when no entity name is known.
+	Hostname  string `json:"hostname,omitempty"`
 	Direction string `json:"direction"`
 	Bytes     int64  `json:"bytes"`
 	Flows     int64  `json:"flows"`
@@ -376,6 +382,8 @@ type TalkerTarget struct {
 	Name     string `json:"name,omitempty"`
 	Kind     string `json:"kind,omitempty"`
 	IP       string `json:"ip"`
+	// Hostname is a reverse-DNS name, set only when no entity name is known.
+	Hostname string `json:"hostname,omitempty"`
 	Bytes    int64  `json:"bytes"`
 	Flows    int64  `json:"flows"`
 }

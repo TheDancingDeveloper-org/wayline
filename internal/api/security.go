@@ -96,6 +96,7 @@ func (s *Server) secIncidents(w http.ResponseWriter, r *http.Request) {
 		s.secFail(w, r, err)
 		return
 	}
+	s.ptr().incidents(r.Context(), is)
 	writeJSON(w, http.StatusOK, map[string]any{"incidents": is})
 }
 
@@ -155,6 +156,7 @@ func (s *Server) secDecisions(w http.ResponseWriter, r *http.Request) {
 		s.secFail(w, r, err)
 		return
 	}
+	s.ptr().decisions(r.Context(), ds)
 	writeJSON(w, http.StatusOK, map[string]any{"decisions": ds})
 }
 
@@ -311,6 +313,7 @@ func (s *Server) secAllowlist(w http.ResponseWriter, r *http.Request) {
 		s.secFail(w, r, err)
 		return
 	}
+	s.ptr().allowlist(r.Context(), es)
 	writeJSON(w, http.StatusOK, map[string]any{"allowlist": es})
 }
 
