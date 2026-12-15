@@ -2,7 +2,7 @@ import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { Activity, Box, Cloud, Cpu, Globe, Server, ShieldAlert, ShieldCheck, Waypoints } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { bytes, num } from "../../format";
-import type { MapNode, MapTier } from "../../types";
+import type { MapNode, MapTier, MapVPN } from "../../types";
 import { NODE_HEIGHT, NODE_WIDTH } from "./layout";
 
 export type MapNodeData = {
@@ -24,6 +24,18 @@ const TIER_ICON: Record<MapTier, typeof Cloud> = {
 };
 
 export type NodeStatus = "error" | "active" | "idle";
+
+/** Chip label for a node's VPN state. */
+export function vpnLabel(v: MapVPN): string {
+  if (v.compliance === "non_compliant") return "VPN non-compliant";
+  return v.compliance === "compliant" ? "VPN compliant" : "VPN";
+}
+
+/** Chip tooltip: gateway, tunnel and the plugin's compliance reason. */
+export function vpnTitle(v: MapVPN): string {
+  const base = `VPN ${v.gateway} · tunnel ${v.tunnel_status ?? "unknown"}`;
+  return v.reason ? `${base} · ${v.reason}` : base;
+}
 
 /** Red on 5xx, a threat verdict or a non-compliant VPN, green when carrying traffic, muted otherwise. */
 export function nodeStatus(n: MapNode): NodeStatus {
@@ -113,9 +125,9 @@ function NodeCard({ data, selected }: NodeProps<MapFlowNode>) {
           </Chip>
         )}
         {n.vpn && (
-          <Chip tone={n.vpn.compliance === "non_compliant" ? "danger" : "success"} title={`VPN ${n.vpn.gateway} · tunnel ${n.vpn.tunnel_status ?? "unknown"}`}>
+          <Chip tone={n.vpn.compliance === "non_compliant" ? "danger" : "success"} title={vpnTitle(n.vpn)}>
             {n.vpn.compliance === "non_compliant" ? <ShieldAlert size={10} aria-hidden /> : <ShieldCheck size={10} aria-hidden />}
-            <span data-testid="vpn-badge">{n.vpn.compliance === "non_compliant" ? "non-compliant" : (n.vpn.compliance ?? "vpn")}</span>
+            <span data-testid="vpn-badge">{vpnLabel(n.vpn)}</span>
           </Chip>
         )}
       </div>

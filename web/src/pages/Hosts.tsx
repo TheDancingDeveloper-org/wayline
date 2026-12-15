@@ -6,7 +6,7 @@ import { Async } from "../components/Async";
 import { EntityAnnotations, safeHttpUrl } from "../components/EntityAnnotations";
 import { ago, bytes, num, pct } from "../format";
 import { useLoad } from "../hooks";
-import type { Entity, HostSummary } from "../types";
+import type { Entity, HostSummary, MapNode } from "../types";
 
 // Entity kinds emitted by the built-in connectors and the agent
 // (internal/connectors/common). External plugins may add others; those show
@@ -87,13 +87,75 @@ export function HostCard({ h }: { h: HostSummary }) {
   );
 }
 
+/** Map nodes that report VPN/egress compliance metadata, non-compliant first. */
+export function vpnWorkloads(nodes: MapNode[]): MapNode[] {
+  const bad = (n: MapNode) => (n.vpn?.compliance === "non_compliant" ? 0 : 1);
+  return nodes
+    .filter((n) => n.vpn !== undefined)
+    .sort((a, b) => bad(a) - bad(b) || a.name.localeCompare(b.name));
+}
+
+/** VPN / egress compliance summary; renders nothing when no plugin reports VPN state. */
+export function VpnCompliance({ nodes, onSelect }: { nodes: MapNode[]; onSelect?: (id: string) => void }) {
+  if (nodes.length === 0) return null;
+  const nonCompliant = nodes.filter((n) => n.vpn?.compliance === "non_compliant").length;
+  return (
+    <section aria-label="VPN / Egress Compliance" className="flex flex-col gap-3">
+      <h2 className="text-sm font-medium text-muted-foreground">
+        VPN / Egress Compliance
+        <span className="ml-2" data-testid="vpn-summary">
+          {nonCompliant > 0 ? `${nonCompliant} of ${nodes.length} non-compliant` : `all ${nodes.length} compliant`}
+        </span>
+      </h2>
+      <div className="overflow-x-auto rounded-lg border">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-muted-foreground">
+              <th className="p-2 font-medium">Workload</th>
+              <th className="p-2 font-medium">Gateway</th>
+              <th className="p-2 font-medium">Compliance</th>
+              <th className="p-2 font-medium">Tunnel</th>
+              <th className="p-2 font-medium">Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {nodes.map((n) => {
+              const bad = n.vpn?.compliance === "non_compliant";
+              return (
+                <tr key={n.id} className="border-t" data-testid="vpn-row">
+                  <td className="p-2">
+                    <button type="button" className="underline-offset-2 hover:underline" onClick={() => onSelect?.(n.id)}>
+                      {n.name}
+                    </button>
+                  </td>
+                  <td className="p-2">{n.vpn?.gateway}</td>
+                  <td className="p-2">
+                    <Badge variant={bad ? "destructive" : "success"}>{bad ? "non-compliant" : (n.vpn?.compliance ?? "unknown")}</Badge>
+                  </td>
+                  <td className="p-2">{n.vpn?.tunnel_status ?? "unknown"}</td>
+                  <td className="p-2">{n.vpn?.reason ?? "–"}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 export function Hosts() {
   const [kind, setKind] = useState("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const state = useLoad(
     async () => {
-      const [hosts, topo] = await Promise.all([api.hosts(), api.entities()]);
-      return { hosts: hosts.hosts, entities: topo.entities };
+      // The map only adds the optional VPN section, so its failure must not break the page.
+      const [hosts, topo, vpn] = await Promise.all([
+        api.hosts(),
+        api.entities(),
+        api.map("24h").then((m) => vpnWorkloads(m.nodes ?? []), () => [] as MapNode[]),
+      ]);
+      return { hosts: hosts.hosts, entities: topo.entities, vpn };
     },
     [],
     15_000,
@@ -103,10 +165,11 @@ export function Hosts() {
     <PageContainer className="flex flex-col gap-6">
       <PageHeader title="Hosts & Devices" description="Agent hosts, tailnet peers and LAN devices" />
       <Async state={state}>
-        {({ hosts, entities }) => {
+        {({ hosts, entities, vpn }) => {
           const list: Entity[] = entities.filter((e) => kind === "all" || e.kind === kind);
           return (
             <>
+              <VpnCompliance nodes={vpn} onSelect={setSelectedId} />
               <section aria-label="Managed hosts" className="flex flex-col gap-3">
                 <h2 className="text-sm font-medium text-muted-foreground">Managed hosts</h2>
                 {hosts.length === 0 ? (

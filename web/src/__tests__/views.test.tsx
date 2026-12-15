@@ -7,7 +7,8 @@ import { getToken } from "../api";
 import { declaredChain } from "../pages/Domains";
 import { Domains } from "../pages/Domains";
 import { Flows } from "../pages/Flows";
-import { HostCard, Hosts, safeHttpUrl } from "../pages/Hosts";
+import type { MapNode } from "../types";
+import { HostCard, Hosts, VpnCompliance, safeHttpUrl, vpnWorkloads } from "../pages/Hosts";
 import { SparkChart } from "../components/SparkChart";
 import { Overview } from "../pages/Overview";
 import { Plugins } from "../pages/Plugins";
@@ -447,5 +448,27 @@ describe("security overlays", () => {
     await userEvent.click(screen.getByRole("button", { name: "Flagged only" }));
     await waitFor(() => expect(screen.getAllByTestId("domain-row")).toHaveLength(flagged.length));
     expect(screen.queryByText("old.example.test")).toBeNull();
+  });
+});
+
+describe("VPN compliance", () => {
+  const node = (id: string, name: string, vpn?: MapNode["vpn"]) => ({ id, name, vpn }) as MapNode;
+
+  it("lists non-compliant workloads first with their reason, and renders nothing without VPN data", () => {
+    const sorted = vpnWorkloads([
+      node("a", "alpha", { gateway: "gw", compliance: "compliant", tunnel_status: "up" }),
+      node("b", "beta", { gateway: "gw", compliance: "non_compliant", tunnel_status: "down", reason: "enrolled pod is not running" }),
+      node("c", "plain"),
+    ]);
+    expect(sorted.map((n) => n.id)).toEqual(["b", "a"]);
+    const { unmount } = render(<VpnCompliance nodes={sorted} />);
+    const rows = screen.getAllByTestId("vpn-row");
+    expect(rows[0]).toHaveTextContent("beta");
+    expect(rows[0]).toHaveTextContent("non-compliant");
+    expect(rows[0]).toHaveTextContent("enrolled pod is not running");
+    expect(screen.getByTestId("vpn-summary")).toHaveTextContent("1 of 2 non-compliant");
+    unmount();
+    const { container } = render(<VpnCompliance nodes={[]} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

@@ -80,6 +80,8 @@ type MapVPN struct {
 	Gateway      string `json:"gateway"`
 	Compliance   string `json:"compliance,omitempty"`
 	TunnelStatus string `json:"tunnel_status,omitempty"`
+	// Reason is the human-readable explanation for Compliance, when reported.
+	Reason string `json:"reason,omitempty"`
 }
 
 // MapNode is one entity on the traffic map.
@@ -204,13 +206,15 @@ func vpnFrom(labels map[string]string) *MapVPN {
 		return labelAny(labels, "vpn_"+k, "annotation.vpn_"+k, "plugin.egressy."+k, "annotation.plugin.egressy."+k)
 	}
 	gw, comp, tun := get("gateway"), get("compliance"), get("tunnel_status")
+	reason := labelAny(labels, "vpn_compliance_reason", "annotation.vpn_compliance_reason",
+		"plugin.egressy.compliance_reason", "annotation.plugin.egressy.compliance_reason")
 	if gw == "" && comp == "" && tun == "" {
 		return nil
 	}
 	if gw == "" {
 		gw = "egressy"
 	}
-	return &MapVPN{Gateway: gw, Compliance: comp, TunnelStatus: tun}
+	return &MapVPN{Gateway: gw, Compliance: comp, TunnelStatus: tun, Reason: reason}
 }
 
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
