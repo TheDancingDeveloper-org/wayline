@@ -7,7 +7,7 @@ import { getToken } from "../api";
 import { declaredChain } from "../pages/Domains";
 import { Domains } from "../pages/Domains";
 import { Flows } from "../pages/Flows";
-import { Hosts } from "../pages/Hosts";
+import { HostCard, Hosts, safeHttpUrl } from "../pages/Hosts";
 import { Overview } from "../pages/Overview";
 import { Plugins } from "../pages/Plugins";
 import { entities as topo } from "../mock/fixtures";
@@ -135,7 +135,7 @@ describe("Hosts & Devices", () => {
     expect(within(edge).getByText("Netdata")).toBeInTheDocument();
     expect(within(edge).getByRole("link", { name: /Open Netdata for edge-01/ })).toHaveAttribute(
       "href",
-      "http://203.0.113.10:19999",
+      "http://203.0.113.10:19999/",
     );
     expect(edge).toHaveTextContent("Conntrack");
     expect(edge).toHaveTextContent("1,840");
@@ -144,14 +144,43 @@ describe("Hosts & Devices", () => {
     expect(within(nas).queryByRole("link")).not.toBeInTheDocument();
   });
 
-  it("filters discovered entities by kind", async () => {
+  it("shows every discovered entity under All, including unknown plugin kinds", async () => {
     at(<Hosts />);
     await screen.findAllByTestId("entity-row");
-    expect(screen.getAllByTestId("entity-row")).toHaveLength(8); // peers, devices, domains, tunnel
-    await userEvent.click(screen.getByRole("tab", { name: "Tailscale peers" }));
-    expect(screen.getAllByTestId("entity-row")).toHaveLength(2);
-    await userEvent.click(screen.getByRole("tab", { name: "LAN devices" }));
-    expect(screen.getAllByTestId("entity-row")).toHaveLength(2);
+    expect(screen.getAllByTestId("entity-row")).toHaveLength(13);
+    expect(screen.getByText("billing")).toBeInTheDocument(); // kind "service" from a plugin
+  });
+
+  it("filters by the backend's real kinds: host, device, proxy, tunnel, domain", async () => {
+    at(<Hosts />);
+    await screen.findAllByTestId("entity-row");
+    const expectRows = async (tab: string, n: number) => {
+      await userEvent.click(screen.getByRole("tab", { name: tab }));
+      expect(screen.getAllByTestId("entity-row")).toHaveLength(n);
+    };
+    await expectRows("Hosts & Tailscale", 5); // 3 agent hosts + 2 tailnet peers
+    expect(screen.getByText("laptop")).toBeInTheDocument();
+    await expectRows("LAN devices", 2);
+    expect(screen.getByText("printer")).toBeInTheDocument();
+    await expectRows("Proxies", 1);
+    await expectRows("Tunnels", 1);
+    await expectRows("Domains", 3);
+  });
+
+  it("never renders a non-http(s) netdata_url as a link", async () => {
+    expect(safeHttpUrl("javascript:alert(1)")).toBeUndefined();
+    expect(safeHttpUrl("data:text/html,x")).toBeUndefined();
+    expect(safeHttpUrl("not a url")).toBeUndefined();
+    expect(safeHttpUrl("http://192.0.2.21:19999")).toBe("http://192.0.2.21:19999/");
+
+    const { hosts } = await import("../mock/fixtures");
+    const evil = structuredClone(hosts[0]!);
+    evil.latest.host = "evil-01";
+    evil.latest.netdata_url = "javascript:alert(document.cookie)";
+    render(<HostCard h={evil} />);
+    expect(screen.getByText("Netdata")).toBeInTheDocument(); // badge stays, link does not
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(document.querySelector('a[href^="javascript"]')).toBeNull();
   });
 });
 
