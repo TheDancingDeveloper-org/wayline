@@ -102,6 +102,20 @@ func (s *Server) requireOperator(next http.Handler) http.Handler {
 	})
 }
 
+// requireOperatorOrPlugin admits the operator token, a trusted-proxy user or a
+// plugin token. It guards read-only routes detection plugins evaluate
+// against; an agent token is refused with 403.
+func (s *Server) requireOperatorOrPlugin(next http.Handler) http.Handler {
+	scoped := s.requireScoped(plugin.TokenPlugin)(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tok, ok := bearer(r); ok && isScoped(tok) {
+			scoped.ServeHTTP(w, r)
+			return
+		}
+		s.requireOperator(next).ServeHTTP(w, r)
+	})
+}
+
 // requireScoped admits agent or plugin tokens (only kinds in allowed).
 func (s *Server) requireScoped(allowed ...plugin.TokenKind) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {

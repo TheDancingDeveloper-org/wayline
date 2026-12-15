@@ -91,6 +91,9 @@ func (f *fixture) do(method, path, token, body string, hdr ...string) *httptest.
 var readRoutes = []string{"/api/v1/overview", "/api/v1/entities", "/api/v1/domains", "/api/v1/flows",
 	"/api/v1/hosts", "/api/v1/http", "/api/v1/traces", "/api/v1/map", "/api/v1/plugins", "/api/v1/anomalies", "/api/v1/config", "/api/v1/unknown"}
 
+// pluginReadable lists read routes a plugin token may call.
+var pluginReadable = map[string]bool{"/api/v1/entities": true, "/api/v1/flows": true}
+
 var ingestRoutes = map[string]string{
 	"/api/v1/ingest/entities": `{"entities":[{"id":"e1","kind":"host","name":"one"}]}`,
 	"/api/v1/ingest/routes":   `{"edges":[{"id":"r1","from_entity_id":"e1","to_entity_id":"e2"}]}`,
@@ -126,6 +129,9 @@ func TestT4AuthRejection(t *testing.T) {
 			}
 		}
 		for _, tok := range []string{f.agent, f.plugin} {
+			if tok == f.plugin && pluginReadable[p] {
+				continue
+			}
 			if r := f.do("GET", p, tok, ""); r.Code != 403 {
 				t.Errorf("GET %s with scoped token: %d; want 403", p, r.Code)
 			}

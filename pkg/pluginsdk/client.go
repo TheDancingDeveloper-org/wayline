@@ -204,3 +204,32 @@ func (c *Client) post(ctx context.Context, path string, body any, want int, out 
 	}
 	return nil
 }
+
+func (c *Client) get(ctx context.Context, path string, out any) error {
+	base := path
+	if i := strings.IndexByte(base, '?'); i >= 0 {
+		base = base[:i]
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+	if err != nil {
+		return fmt.Errorf("GET %s: bad request", base)
+	}
+	req.Header.Set("Accept", "application/json")
+	c.Token.Authorize(req)
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("GET %s: transport error", base)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&e)
+		return &APIError{Method: http.MethodGet, Path: base, Status: resp.StatusCode, Message: e.Error}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(out); err != nil {
+		return fmt.Errorf("GET %s: invalid JSON response", base)
+	}
+	return nil
+}

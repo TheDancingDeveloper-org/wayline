@@ -244,3 +244,64 @@ func TestClientPushRules(t *testing.T) {
 		t.Fatalf("request: %s %s %+v", path, auth, got)
 	}
 }
+
+func TestClientPushIncidentsSplitsBatches(t *testing.T) {
+	var sizes []int
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		if r.Method+" "+r.URL.Path != "POST /api/v1/ingest/incidents" {
+			t.Errorf("request %s %s", r.Method, r.URL.Path)
+		}
+		var b struct {
+			Incidents []plugin.SecurityIncident `json:"incidents"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		sizes = append(sizes, len(b.Incidents))
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = fmt.Fprintf(w, `{"accepted":%d,"created":0}`, len(b.Incidents))
+	}))
+	defer srv.Close()
+	c, _ := pluginsdk.NewClient(srv.URL, pluginsdk.NewToken("wl_plug_abc"))
+	n, err := c.PushIncidents(context.Background(), make([]plugin.SecurityIncident, 1100))
+	if err != nil || n != 1100 || len(sizes) != 3 || sizes[0] != 500 || sizes[2] != 100 || auth != "Bearer wl_plug_abc" {
+		t.Fatalf("push = %d, %v, sizes %v", n, err, sizes)
+	}
+}
+
+func TestClientListFlowsAndEntities(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.RequestURI())
+		if r.Header.Get("Authorization") != "Bearer wl_plug_abc" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/flows":
+			_, _ = fmt.Fprint(w, `{"flows":[{"time":"2026-03-10T11:00:00Z","observer":"o","src_ip":"10.0.0.1","dst_ip":"169.254.169.254","dst_port":80,"protocol":"tcp"}]}`)
+		case "/api/v1/entities":
+			_, _ = fmt.Fprint(w, `{"entities":[{"id":"e1","kind":"pod","name":"p"}],"edges":[],"bindings":[{"entity_id":"e1","ip":"10.0.0.1"}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c, _ := pluginsdk.NewClient(srv.URL, pluginsdk.NewToken("wl_plug_abc"))
+	fs, err := c.ListFlows(context.Background(), "5m", 100)
+	if err != nil || len(fs) != 1 || fs[0].DstPort != 80 {
+		t.Fatalf("flows = %+v, %v", fs, err)
+	}
+	es, bs, err := c.ListEntities(context.Background())
+	if err != nil || len(es) != 1 || es[0].Kind != "pod" || len(bs) != 1 || bs[0].IP != "10.0.0.1" {
+		t.Fatalf("entities = %+v %+v, %v", es, bs, err)
+	}
+	if paths[0] != "GET /api/v1/flows?limit=100&since=5m" || paths[1] != "GET /api/v1/entities" {
+		t.Fatalf("paths = %v", paths)
+	}
+	bad, _ := pluginsdk.NewClient(srv.URL, pluginsdk.NewToken("wl_plug_other"))
+	var apiErr *pluginsdk.APIError
+	if _, err := bad.ListFlows(context.Background(), "", 0); !errors.As(err, &apiErr) || apiErr.Status != 401 {
+		t.Fatalf("err = %v", err)
+	}
+}
