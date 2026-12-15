@@ -332,8 +332,6 @@ func (e *estate) direction(src, dst string) string {
 	return ""
 }
 
-// flowDirection classifies by private address space alone.
-func flowDirection(src, dst string) string { return (*estate)(nil).direction(src, dst) }
 
 type talkerAcc struct {
 	bytes, flows int64
