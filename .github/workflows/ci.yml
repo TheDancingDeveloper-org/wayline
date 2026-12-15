@@ -1,0 +1,94 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Both jobs always report so the required checks `go` and `web` are never
+  # skipped or missing. Steps inside are gated on what exists and what changed.
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide
+        id: gate
+        run: |
+          run=false
+          if [ -f go.mod ]; then
+            if [ "${{ github.event_name }}" = "merge_group" ]; then
+              run=true
+            elif git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" | grep -Eq '(\.go$|^go\.(mod|sum)$|^\.golangci\.yml$|^\.github/workflows/)'; then
+              run=true
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          go-version: "1.24"
+      - name: Vet
+        if: steps.gate.outputs.run == 'true'
+        run: go vet ./...
+      - name: Test
+        if: steps.gate.outputs.run == 'true'
+        run: go test -race ./...
+      - uses: golangci/golangci-lint-action@v8
+        if: steps.gate.outputs.run == 'true'
+        with:
+          version: v2.1
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide
+        id: gate
+        run: |
+          run=false
+          if [ -f web/package.json ]; then
+            if [ "${{ github.event_name }}" = "merge_group" ]; then
+              run=true
+            elif git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" | grep -Eq '^(web/|\.github/workflows/)'; then
+              run=true
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.run == 'true'
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install
+        if: steps.gate.outputs.run == 'true'
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        if: steps.gate.outputs.run == 'true'
+        working-directory: web
+        run: pnpm typecheck
+      - name: Test
+        if: steps.gate.outputs.run == 'true'
+        working-directory: web
+        run: pnpm test
+      - name: Build
+        if: steps.gate.outputs.run == 'true'
+        working-directory: web
+        run: pnpm build
