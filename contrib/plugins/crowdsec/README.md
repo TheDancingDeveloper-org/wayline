@@ -67,6 +67,9 @@ Store the printed key as a secret and give it to the plugin through
 | `CROWDSEC_PUBLIC_URL` | | http(s) URL for `link.crowdsec`; invalid values (e.g. `javascript:`, embedded credentials) fail startup |
 | `CROWDSEC_TTL` | `30s` | decision cache lifetime |
 | `CROWDSEC_INTERVAL` | `60s` | push interval (push mode) |
+| `CROWDSEC_COLLECTIONS_DIR` | `/etc/crowdsec/collections` | enabled hub collections, mounted read-only; reported to Wayline's Security rules view |
+| `CROWDSEC_SCENARIOS_DIR` | `/etc/crowdsec/scenarios` | enabled hub scenarios, same |
+| `CROWDSEC_HUB_ENABLED` | auto | `false` stops rule reporting; unset reads the hub when either directory exists |
 
 ### Pull-webhook mode (default, when `WAYLINE_URL` is unset)
 

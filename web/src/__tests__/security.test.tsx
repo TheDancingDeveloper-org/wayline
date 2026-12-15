@@ -488,6 +488,52 @@ describe("helpers", () => {
   });
 });
 
+describe("external plugin rules", () => {
+  it("groups reported rules by source and collapsible collection", async () => {
+    at(<Security />);
+    await tab("Rules & Enforcers");
+    const region = await screen.findByRole("region", { name: "External plugin rules" });
+    expect(within(region).getByRole("heading", { level: 3, name: "intel-feed" })).toBeInTheDocument();
+    const cols = within(region).getAllByTestId("external-collection");
+    expect(cols).toHaveLength(2);
+    expect(cols[0]).toHaveTextContent("acme/remote-login");
+    expect(cols[0]).toHaveTextContent("1 enabled scenario");
+    expect(cols[1]).toHaveTextContent("acme/web-scenarios");
+    expect(cols[1]).toHaveTextContent("2 enabled scenarios");
+    expect(cols[1]).toHaveTextContent("enabled");
+    // Collapsed: no scenario rows yet.
+    expect(within(region).queryAllByTestId("external-rule")).toHaveLength(0);
+  });
+
+  it("expands and collapses a collection to show its scenarios", async () => {
+    at(<Security />);
+    await tab("Rules & Enforcers");
+    const region = await screen.findByRole("region", { name: "External plugin rules" });
+    const btn = within(region).getByRole("button", { name: /acme\/web-scenarios/ });
+    expect(btn).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(btn);
+    expect(btn).toHaveAttribute("aria-expanded", "true");
+    const rows = within(region).getAllByTestId("external-rule");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("acme/http-probing");
+    expect(rows[0]).toHaveTextContent("Detect URL probing");
+    await userEvent.click(btn);
+    expect(within(region).queryAllByTestId("external-rule")).toHaveLength(0);
+  });
+
+  it("keeps built-in rules editable and shows no section when none are reported", async () => {
+    resetSecurityMock({ externalRules: [] });
+    at(<Security />);
+    await tab("Rules & Enforcers");
+    expect((await screen.findAllByTestId("rule-row")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("region", { name: "External plugin rules" })).toBeNull();
+  });
+
+  it("the mock refuses to edit an externally managed rule", async () => {
+    await expect(api.security.updateRule("collection:acme/web-scenarios", { enabled: false })).rejects.toThrow(/read-only/);
+  });
+});
+
 describe("auto-block policy", () => {
   it("renders the severity selector with the current threshold and the auto-unblock state", async () => {
     at(<Security />);

@@ -11,6 +11,7 @@ import type {
   SecurityIncident,
   SecurityOverview,
   SecurityPolicy,
+  ExternalSecurityRule,
   SecurityRule,
   DedupFlow,
   DomainSummary,
@@ -141,7 +142,7 @@ export const api = {
     revokeDecision: (id: string) => request<SecurityDecision>("DELETE", `security/decisions/${encodeURIComponent(id)}`),
     policy: () => get<SecurityPolicy>("security/policy"),
     updatePolicy: (patch: Partial<SecurityPolicy>) => request<SecurityPolicy>("PATCH", "security/policy", {}, patch),
-    rules: () => get<{ rules: SecurityRule[]; detector_enabled: boolean }>("security/rules"),
+    rules: () => get<{ rules: SecurityRule[]; external_rules?: ExternalSecurityRule[]; detector_enabled: boolean }>("security/rules"),
     updateRule: (id: string, patch: { enabled?: boolean; mode?: string; ttl_sec?: number }) =>
       request<SecurityRule>("PATCH", `security/rules/${encodeURIComponent(id)}`, {}, patch),
     allowlist: () => get<{ allowlist: AllowlistEntry[] }>("security/allowlist"),

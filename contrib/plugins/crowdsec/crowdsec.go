@@ -480,6 +480,7 @@ type Config struct {
 	PublicURL       string
 	TTL             time.Duration
 	Interval        time.Duration
+	Hub             HubConfig
 
 	// Opt-in LAPI enforcement (CROWDSEC_ENFORCE_ENABLED, default false).
 	EnforceEnabled  bool
@@ -580,6 +581,21 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	if c.Interval, err = durationEnv(getenv, "CROWDSEC_INTERVAL", 60*time.Second); err != nil {
 		return c, err
+	}
+	c.Hub.CollectionsDir = defaultCollectionsDir
+	if v := strings.TrimSpace(getenv("CROWDSEC_COLLECTIONS_DIR")); v != "" {
+		c.Hub.CollectionsDir = v
+	}
+	c.Hub.ScenariosDir = defaultScenariosDir
+	if v := strings.TrimSpace(getenv("CROWDSEC_SCENARIOS_DIR")); v != "" {
+		c.Hub.ScenariosDir = v
+	}
+	if strings.TrimSpace(getenv("CROWDSEC_HUB_ENABLED")) != "" {
+		b, err := boolEnv(getenv, "CROWDSEC_HUB_ENABLED", true)
+		if err != nil {
+			return c, err
+		}
+		c.Hub.Enabled = &b
 	}
 	if c.EnforceEnabled, err = boolEnv(getenv, "CROWDSEC_ENFORCE_ENABLED", false); err != nil {
 		return c, err

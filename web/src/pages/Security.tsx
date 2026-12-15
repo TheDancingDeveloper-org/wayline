@@ -12,7 +12,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { DashboardMetricCard } from "@braedonsaunders/appkit-dashboard/primitives";
-import { AlertTriangle, ExternalLink, Gavel, Info, Lock, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, ExternalLink, Gavel, Info, Lock, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -32,6 +32,7 @@ import type {
   SecurityIncident,
   AutoBlockSeverity,
   SecurityOverview,
+  ExternalSecurityRule,
   SecurityRule,
 } from "../types";
 
@@ -566,7 +567,80 @@ const RULE_TTLS = [
 const ruleTtls = (current: number) =>
   current === PERMANENT || RULE_TTLS.some((t) => t.sec === current) ? RULE_TTLS : [...RULE_TTLS, { label: `${Math.round(current / 60)}m`, sec: current }];
 
-function RulesTab({ rules, detectorEnabled, enforcers, tripped, act }: { rules: SecurityRule[]; detectorEnabled: boolean; enforcers: EnforcerStatus[]; tripped: string[]; act: Actions }) {
+/** Group rules by source, then by collection. Everything shown comes from the data. */
+function groupExternal(rules: ExternalSecurityRule[]) {
+  const sources = new Map<string, Map<string, ExternalSecurityRule[]>>();
+  for (const r of rules) {
+    const cols = sources.get(r.source) ?? new Map<string, ExternalSecurityRule[]>();
+    const key = r.collection || "ungrouped";
+    cols.set(key, [...(cols.get(key) ?? []), r]);
+    sources.set(r.source, cols);
+  }
+  return [...sources.entries()].sort(([a], [b]) => a.localeCompare(b));
+}
+
+function ExternalCollection({ source, name, rules }: { source: string; name: string; rules: ExternalSecurityRule[] }) {
+  const [open, setOpen] = useState(false);
+  const header = rules.find((r) => r.category === "collection");
+  const items = rules.filter((r) => r.category !== "collection");
+  const enabled = items.filter((r) => r.enabled).length;
+  const panel = `rules-${source}-${name}`.replace(/[^A-Za-z0-9_-]/g, "_");
+  return (
+    <li className="rounded-md border" data-testid="external-collection">
+      <button
+        type="button"
+        className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm"
+        aria-expanded={open}
+        aria-controls={panel}
+        onClick={() => setOpen((o) => !o)}
+      >
+        {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+        <span className="font-medium">{name}</span>
+        <Badge variant={header ? (header.enabled ? "success" : "default") : "success"}>{header && !header.enabled ? "disabled" : "enabled"}</Badge>
+        <span className="text-xs text-muted-foreground">
+          {enabled} enabled {enabled === 1 ? "scenario" : "scenarios"}
+        </span>
+        {header?.description && <span className="truncate text-xs text-muted-foreground">{header.description}</span>}
+      </button>
+      {open && (
+        <ul id={panel} className="border-t px-2 py-1">
+          {items.length === 0 && <li className="py-0.5 text-xs text-muted-foreground">No scenarios listed.</li>}
+          {items.map((r) => (
+            <li key={r.id} className="flex items-baseline gap-2 py-0.5 text-xs" data-testid="external-rule">
+              <span className="font-mono">{r.name}</span>
+              {!r.enabled && <Badge variant="default">disabled</Badge>}
+              {r.description && <span className="text-muted-foreground">{r.description}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function ExternalRules({ rules }: { rules: ExternalSecurityRule[] }) {
+  if (rules.length === 0) return null;
+  return (
+    <section className="flex flex-col gap-3" aria-label="External plugin rules">
+      <h2 className="text-base font-semibold">External plugin rules</h2>
+      <p className="text-sm text-muted-foreground">Reported by plugins and read-only here; change them in the system that owns them.</p>
+      {groupExternal(rules).map(([source, cols]) => (
+        <div key={source} className="flex flex-col gap-1" data-testid="external-source">
+          <h3 className="text-sm font-medium">{source}</h3>
+          <ul className="flex flex-col gap-1">
+            {[...cols.entries()]
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([name, rs]) => (
+                <ExternalCollection key={name} source={source} name={name} rules={rs} />
+              ))}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function RulesTab({ rules, externalRules, detectorEnabled, enforcers, tripped, act }: { rules: SecurityRule[]; externalRules: ExternalSecurityRule[]; detectorEnabled: boolean; enforcers: EnforcerStatus[]; tripped: string[]; act: Actions }) {
   return (
     <div className="flex flex-col gap-6">
       <section className="flex flex-col gap-2" aria-label="Detection rules">
@@ -643,6 +717,7 @@ function RulesTab({ rules, detectorEnabled, enforcers, tripped, act }: { rules: 
           </tbody>
         </Table>
       </section>
+      <ExternalRules rules={externalRules} />
       <section className="flex flex-col gap-2" aria-label="Enforcers">
         <h2 className="text-base font-semibold">Enforcers</h2>
         {enforcers.length === 0 ? (
@@ -823,6 +898,7 @@ interface SecurityData {
   incidents: SecurityIncident[];
   decisions: SecurityDecision[];
   rules: SecurityRule[];
+  externalRules: ExternalSecurityRule[];
   detectorEnabled: boolean;
   allowlist: AllowlistEntry[];
   enforcers: EnforcerStatus[];
@@ -845,6 +921,7 @@ export function Security() {
         incidents: incidents.incidents,
         decisions: decisions.decisions,
         rules: rules.rules,
+        externalRules: rules.external_rules ?? [],
         detectorEnabled: rules.detector_enabled,
         allowlist: allowlist.allowlist,
         enforcers: enforcers.enforcers,
@@ -930,7 +1007,7 @@ export function Security() {
               />
               {tab === "incidents" && <IncidentsTab incidents={d.incidents} act={act} autoUnblock={o.auto_unblock} />}
               {tab === "decisions" && <DecisionsTab decisions={d.decisions} act={act} reload={state.reload} />}
-              {tab === "rules" && <RulesTab rules={d.rules} detectorEnabled={d.detectorEnabled} enforcers={d.enforcers} tripped={o.breaker_tripped} act={act} />}
+              {tab === "rules" && <RulesTab rules={d.rules} externalRules={d.externalRules} detectorEnabled={d.detectorEnabled} enforcers={d.enforcers} tripped={o.breaker_tripped} act={act} />}
               {tab === "allowlist" && <AllowlistTab entries={d.allowlist} act={act} />}
             </>
           );
