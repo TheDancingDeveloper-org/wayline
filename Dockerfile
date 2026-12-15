@@ -9,7 +9,7 @@
 # (BUILDPLATFORM) and cross-compile, so arm64 images need no emulation.
 
 # ---- web-build: React UI -> internal/web/dist ------------------------------
-FROM --platform=$BUILDPLATFORM node:22-alpine AS web-build
+FROM --platform=$BUILDPLATFORM node:26-alpine AS web-build
 RUN corepack enable && corepack prepare pnpm@10 --activate
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
