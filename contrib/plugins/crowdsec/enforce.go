@@ -261,9 +261,19 @@ func (e *LAPIEnforcer) Enforce(ctx context.Context, req plugin.EnforceRequest) (
 	}
 	ttl := time.Duration(req.TTLSec) * time.Second
 	now := e.now().UTC()
+	// The LAPI needs a duration on every decision, so a permanent request
+	// (ttl_sec 0) is sent as ten years: it never lapses before Wayline
+	// revokes it, and Wayline reports no expiry for it.
+	var respExp *time.Time
+	if req.TTLSec > 0 {
+		t := now.Add(ttl)
+		respExp = &t
+	} else {
+		ttl = PermanentDuration
+	}
 	exp := now.Add(ttl)
 	if req.DryRun {
-		return plugin.EnforceResponse{DryRun: true, ExpiresAt: &exp}, nil
+		return plugin.EnforceResponse{DryRun: true, ExpiresAt: respExp}, nil
 	}
 	category := cleanText(req.Category, 64)
 	if category == "" {
@@ -280,7 +290,7 @@ func (e *LAPIEnforcer) Enforce(ctx context.Context, req plugin.EnforceRequest) (
 		"source": map[string]any{"scope": scope, "value": req.Target},
 		"decisions": []map[string]any{{
 			"origin": waylineOrigin, "type": typ, "scope": scope, "value": req.Target,
-			"duration": ttl.String(), "scenario": scenario, "simulated": e.Simulated,
+			"duration": lapiDuration(req.TTLSec, ttl), "scenario": scenario, "simulated": e.Simulated,
 			"start_at": start, "stop_at": stop,
 		}},
 	}
@@ -298,7 +308,7 @@ func (e *LAPIEnforcer) Enforce(ctx context.Context, req plugin.EnforceRequest) (
 	if len(alertIDs) > 0 {
 		extID = e.decisionID(ctx, alertIDs[0])
 	}
-	return plugin.EnforceResponse{Applied: true, ExternalID: extID, ExpiresAt: &exp}, nil
+	return plugin.EnforceResponse{Applied: true, ExternalID: extID, ExpiresAt: respExp}, nil
 }
 
 // decisionID reads the first decision of an alert, or "" when it cannot.
@@ -397,4 +407,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // waylineActive counts the active decisions Wayline's enforcer created.
 func (p *Plugin) waylineActive(ctx context.Context) int {
 	return len(p.current(ctx).ordered(func(d Decision) bool { return strings.EqualFold(d.Origin, waylineOrigin) }))
+}
+
+// PermanentDuration is the lifetime sent to the LAPI for a permanent decision
+// (ten years).
+const PermanentDuration = 87600 * time.Hour
+
+// lapiDuration is the LAPI duration string: the plain ttl, or "87600h" for a
+// permanent decision.
+func lapiDuration(ttlSec int, ttl time.Duration) string {
+	if ttlSec <= 0 {
+		return fmt.Sprintf("%dh", int64(PermanentDuration/time.Hour))
+	}
+	return ttl.String()
 }

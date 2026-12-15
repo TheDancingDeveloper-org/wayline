@@ -105,7 +105,7 @@ describe("incidents", () => {
     const { decisions } = await api.security.decisions({ status: "active" });
     const d = decisions.find((x) => x.target === "198.51.100.23")!;
     expect(d).toBeDefined();
-    const ttl = Date.parse(d.expires_at) - Date.parse(d.created_at);
+    const ttl = Date.parse(d.expires_at ?? "") - Date.parse(d.created_at);
     expect(Math.round(ttl / 3_600_000)).toBe(4);
     const { incidents } = await api.security.incidents({ status: "approved" });
     expect(incidents.map((i) => i.target)).toContain("198.51.100.23");

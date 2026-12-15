@@ -363,7 +363,7 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
   const [activeOnly, setActiveOnly] = useState(true);
   const [dialog, setDialog] = useState(false);
   const rows = decisions
-    .filter((d) => !activeOnly || (d.status === "active" && Date.parse(d.expires_at) > Date.now()))
+    .filter((d) => !activeOnly || (d.status === "active" && (!d.expires_at || Date.parse(d.expires_at) > Date.now())))
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   return (
     <div className="flex flex-col gap-3">
@@ -416,8 +416,8 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
                 <td className="p-2 text-muted-foreground">
                   {d.category && <Badge variant="outline">{d.category}</Badge>} {d.reason}
                 </td>
-                <td className="whitespace-nowrap p-2 tabular-nums" title={d.expires_at}>
-                  {d.status === "active" ? ttlLeft(d.expires_at) : d.revoked_at ? `revoked ${ago(d.revoked_at)}` : d.status}
+                <td className="whitespace-nowrap p-2 tabular-nums" title={d.expires_at ?? "permanent"}>
+                  {d.status === "active" ? (d.expires_at ? ttlLeft(d.expires_at) : "permanent") : d.revoked_at ? `revoked ${ago(d.revoked_at)}` : d.status}
                 </td>
                 <td className="p-2">
                   <Receipts d={d} />

@@ -1,0 +1,112 @@
+package sqlite
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
+)
+
+func TestSeriesStep(t *testing.T) {
+	for _, c := range []struct {
+		span time.Duration
+		want time.Duration
+	}{
+		{15 * time.Minute, time.Minute},
+		{30 * time.Minute, time.Minute},
+		{time.Hour, 5 * time.Minute},
+		{2 * time.Hour, 5 * time.Minute},
+		{6 * time.Hour, 15 * time.Minute},
+		{12 * time.Hour, 15 * time.Minute},
+		{24 * time.Hour, time.Hour},
+		{48 * time.Hour, time.Hour},
+		{72 * time.Hour, 6 * time.Hour},
+		{30 * 24 * time.Hour, 12 * time.Hour},
+	} {
+		got := seriesStep(c.span)
+		if got != c.want {
+			t.Errorf("seriesStep(%s) = %s, want %s", c.span, got, c.want)
+		}
+		if n := int(c.span/got) + 1; n > maxSeriesPoints+1 {
+			t.Errorf("seriesStep(%s) gives %d points", c.span, n)
+		}
+	}
+}
+
+func TestOverviewDetail(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	at := base.Add(-20 * time.Minute)
+	if err := s.UpsertEntities(ctx, []plugin.Entity{
+		{ID: "k8s:web", Kind: "pod", Name: "web-1", Source: "k8s"},
+		{ID: "k8s:db", Kind: "pod", Name: "db-1", Source: "k8s"},
+		{ID: "docker:cache", Kind: "container", Name: "cache", Source: "docker"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertBindings(ctx, []plugin.AddressBinding{
+		{EntityID: "k8s:web", IP: "10.0.0.5", Source: "k8s", FirstSeen: base.Add(-time.Hour), LastSeen: base},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	flows := []plugin.FlowEvent{
+		{Time: at, Observer: "fw", SrcIP: "203.0.113.9", DstIP: "10.0.0.5", DstPort: 443, Protocol: "tcp", Bytes: 1000, Packets: 10},
+		{Time: at, Observer: "fw", SrcIP: "203.0.113.9", DstIP: "10.0.0.5", DstPort: 443, Protocol: "tcp", Bytes: 500, Packets: 5},
+		{Time: at.Add(10 * time.Minute), Observer: "fw", SrcIP: "10.0.0.5", DstIP: "198.51.100.7", DstPort: 443, Protocol: "tcp", Bytes: 300, Packets: 3},
+		{Time: at, Observer: "fw", SrcIP: "10.0.0.5", DstIP: "10.0.0.6", DstPort: 5432, Protocol: "tcp", Bytes: 200, Packets: 2},
+	}
+	if err := s.WriteFlows(ctx, flows); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteHTTP(ctx, []plugin.HttpEvent{
+		{Time: at, Observer: "edge", Host: "a.example", Method: "GET", Path: "/", Status: 200, DurationMS: 10},
+		{Time: at, Observer: "edge", Host: "a.example", Method: "GET", Path: "/", Status: 301, DurationMS: 20},
+		{Time: at, Observer: "edge", Host: "a.example", Method: "GET", Path: "/x", Status: 404, DurationMS: 30},
+		{Time: at.Add(10 * time.Minute), Observer: "edge", Host: "b.example", Method: "GET", Path: "/", Status: 502, DurationMS: 40},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	o, err := s.Overview(ctx, plugin.TimeRange{From: base.Add(-time.Hour), To: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.FlowBytes != 2000 || o.HTTPRequests != 4 || o.HTTPErrors != 1 {
+		t.Fatalf("existing fields changed: %+v", o)
+	}
+	wantDir := plugin.DirectionTotals{IngressBytes: 1500, IngressFlows: 2, EgressBytes: 300, EgressFlows: 1, EastWestBytes: 200, EastWestFlows: 1}
+	if o.DirectionTotals != wantDir {
+		t.Fatalf("direction totals = %+v, want %+v", o.DirectionTotals, wantDir)
+	}
+	if o.HTTPStatus != (plugin.HTTPStatusTotals{S2xx: 1, S3xx: 1, S4xx: 1, S5xx: 1, AvgDurationMS: 25}) {
+		t.Fatalf("http status = %+v", o.HTTPStatus)
+	}
+	// One hour at 5m buckets, plus the bucket holding the end.
+	if len(o.Series) < 12 || len(o.Series) > 13 {
+		t.Fatalf("series has %d points", len(o.Series))
+	}
+	var fb, ib, eb, hr, he int64
+	for _, p := range o.Series {
+		fb, ib, eb, hr, he = fb+p.FlowBytes, ib+p.IngressBytes, eb+p.EgressBytes, hr+p.HTTPRequests, he+p.HTTPErrors
+	}
+	if fb != 2000 || ib != 1500 || eb != 300 || hr != 4 || he != 1 {
+		t.Fatalf("series sums = %d %d %d %d %d", fb, ib, eb, hr, he)
+	}
+	if len(o.TopTalkers) == 0 || o.TopTalkers[0].IP != "10.0.0.5" || o.TopTalkers[0].Bytes != 2000 ||
+		o.TopTalkers[0].Name != "web-1" || o.TopTalkers[0].EntityID != "k8s:web" || o.TopTalkers[0].Kind != "pod" ||
+		o.TopTalkers[0].Direction != "ingress" || o.TopTalkers[0].Flows != 4 {
+		t.Fatalf("top talkers = %+v", o.TopTalkers)
+	}
+	if len(o.TopTalkers) > 8 {
+		t.Fatalf("%d talkers", len(o.TopTalkers))
+	}
+	if o.EntityCounts.BySource["k8s"] != 2 || o.EntityCounts.BySource["docker"] != 1 ||
+		o.EntityCounts.ByKind["pod"] != 2 || o.EntityCounts.ByKind["container"] != 1 {
+		t.Fatalf("entity counts = %+v", o.EntityCounts)
+	}
+	// An empty range still answers with empty collections, never null.
+	empty, err := s.Overview(ctx, plugin.TimeRange{From: base.AddDate(0, 0, -400), To: base.AddDate(0, 0, -399)})
+	if err != nil || empty.Series == nil || empty.TopTalkers == nil || empty.EntityCounts.BySource == nil {
+		t.Fatalf("empty overview = %+v, %v", empty, err)
+	}
+}

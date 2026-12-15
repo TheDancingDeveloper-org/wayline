@@ -27,6 +27,11 @@ type (
 	AgentRecord        = model.AgentRecord
 	PluginRecord       = model.PluginRecord
 	OverviewSummary    = model.OverviewSummary
+	DirectionTotals    = model.DirectionTotals
+	HTTPStatusTotals   = model.HTTPStatusTotals
+	OverviewPoint      = model.OverviewPoint
+	TopTalker          = model.TopTalker
+	EntityCounts       = model.EntityCounts
 	DomainSummary      = model.DomainSummary
 	RequestTrace       = model.RequestTrace
 	TraceHop           = model.TraceHop

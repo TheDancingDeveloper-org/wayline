@@ -44,6 +44,8 @@ type Service struct {
 	breaker *Breaker
 	log     *slog.Logger
 	clock   func() time.Time
+	// autoUnblock is false when Wayline's own decisions never lapse.
+	autoUnblock bool
 }
 
 // New builds a Service. It rejects configuration for rules that do not exist.
@@ -61,7 +63,7 @@ func New(o Options) (*Service, error) {
 	if cfg.DefaultTTL <= 0 {
 		cfg.DefaultTTL = config.DefaultSecurityTTL
 	}
-	s := &Service{store: o.Store, cfg: cfg, disp: o.Dispatcher, log: o.Logger, clock: o.Now,
+	s := &Service{store: o.Store, cfg: cfg, autoUnblock: cfg.AutoUnblockEnabled(), disp: o.Dispatcher, log: o.Logger, clock: o.Now,
 		breaker: NewBreaker(cfg.MaxAutoBlocks, cfg.BreakerWindow)}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -120,7 +122,56 @@ func (s *Service) Seed(ctx context.Context) error {
 	if !s.cfg.Enabled {
 		return nil
 	}
-	return s.store.SeedSecurityRules(ctx, BuiltinRules(s.cfg))
+	if err := s.store.SeedSecurityRules(ctx, BuiltinRules(s.cfg)); err != nil {
+		return err
+	}
+	return s.applyRuleOverrides(ctx)
+}
+
+// applyRuleOverrides applies the settings security.rules names explicitly to
+// rules already stored, so a change in the configuration file takes effect on
+// restart. SeedSecurityRules only inserts missing rules; without this a rule
+// first seeded in observe mode would ignore a later "mode: enforce". Fields
+// the file does not name keep what the operator set through the API.
+func (s *Service) applyRuleOverrides(ctx context.Context) error {
+	for id, o := range s.cfg.Rules {
+		r, err := s.store.GetSecurityRule(ctx, id)
+		if err != nil {
+			return err
+		}
+		cur := r
+		if o.Enabled != nil {
+			r.Enabled = *o.Enabled
+		}
+		if o.Mode != "" {
+			r.Mode = o.Mode
+		}
+		if o.Threshold > 0 {
+			r.Threshold = o.Threshold
+		}
+		if o.MinDomains > 0 {
+			r.MinDomains = o.MinDomains
+		}
+		if o.Window > 0 {
+			r.WindowSec = int(o.Window.Seconds())
+		}
+		switch {
+		case o.TTLNever:
+			r.TTLSec = 0
+		case o.TTL > 0:
+			r.TTLSec = int(o.TTL.Seconds())
+		}
+		if o.Action != "" {
+			r.Action = o.Action
+		}
+		if r == cur {
+			continue
+		}
+		if err := s.store.UpdateSecurityRule(ctx, r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Run seeds, then every interval runs the detector (when enabled), sweeps
@@ -165,15 +216,30 @@ func (s *Service) Tick(ctx context.Context) {
 
 type decisionSpec struct {
 	Target, Action, Source, RuleID, IncidentID, Reason, Category string
-	TTL                                                          time.Duration
+	// TTL is the lifetime; zero uses the default. Permanent asks for a
+	// decision that never lapses and wins over TTL.
+	TTL       time.Duration
+	Permanent bool
+	Domains   []string
+	Hosts     []string
 }
 
-// clampTTL applies the default and the 30-day ceiling.
-func (s *Service) clampTTL(d time.Duration) time.Duration {
+// expiryFor returns when a decision created now lapses, or the zero time for a
+// permanent one. With auto_unblock off every decision is permanent.
+func (s *Service) expiryFor(now time.Time, sp decisionSpec) time.Time {
+	if !s.autoUnblock || sp.Permanent {
+		return time.Time{}
+	}
+	d := sp.TTL
 	if d <= 0 {
 		d = s.cfg.DefaultTTL
 	}
-	return min(d, plugin.MaxDecisionTTL)
+	return now.Add(min(d, plugin.MaxDecisionTTL))
+}
+
+// ruleSpecTTL maps a rule's ttl_sec to the spec fields: zero is permanent.
+func ruleSpecTTL(r plugin.SecurityRule) (time.Duration, bool) {
+	return time.Duration(r.TTLSec) * time.Second, r.TTLSec <= 0
 }
 
 func (s *Service) activeDecision(ctx context.Context, target, action string) (plugin.SecurityDecision, bool, error) {
@@ -183,7 +249,7 @@ func (s *Service) activeDecision(ctx context.Context, target, action string) (pl
 	}
 	now := s.now()
 	for _, d := range ds {
-		if d.Action == action && d.ExpiresAt.After(now) {
+		if d.Action == action && (d.Permanent() || d.ExpiresAt.After(now)) {
 			return d, true, nil
 		}
 	}
@@ -202,7 +268,8 @@ func (s *Service) createDecision(ctx context.Context, sp decisionSpec) (plugin.S
 	d := plugin.SecurityDecision{
 		ID: newID("dec_"), Target: canon, Scope: scope, Action: sp.Action, Source: sp.Source, RuleID: sp.RuleID,
 		IncidentID: sp.IncidentID, Reason: sp.Reason, Category: sp.Category, Simulated: !s.disp.Enforcing(),
-		Status: plugin.DecisionActive, CreatedAt: now, ExpiresAt: now.Add(s.clampTTL(sp.TTL)), Receipts: []plugin.EnforcementReceipt{},
+		Status: plugin.DecisionActive, CreatedAt: now, ExpiresAt: s.expiryFor(now, sp), Receipts: []plugin.EnforcementReceipt{},
+		Domains: sp.Domains, Hosts: sp.Hosts,
 	}
 	if err := s.store.PutDecision(ctx, d); err != nil {
 		return d, err
@@ -342,6 +409,9 @@ func (s *Service) IncidentAction(ctx context.Context, id, action string) (plugin
 		rule, err := s.store.GetSecurityRule(ctx, inc.RuleID)
 		if errors.Is(err, plugin.ErrNotFound) {
 			rule = plugin.SecurityRule{Action: plugin.ActionBlock, TTLSec: int(s.cfg.DefaultTTL.Seconds())}
+			if !s.autoUnblock {
+				rule.TTLSec = 0
+			}
 		} else if err != nil {
 			return inc, nil, err
 		}
@@ -353,9 +423,11 @@ func (s *Service) IncidentAction(ctx context.Context, id, action string) (plugin
 			return inc, nil, err
 		}
 		if !ok {
+			ttl, perm := ruleSpecTTL(rule)
 			if d, err = s.createDecision(ctx, decisionSpec{Target: inc.Target, Action: rule.Action,
-				TTL: time.Duration(rule.TTLSec) * time.Second, Source: plugin.SourceOperator, RuleID: inc.RuleID,
-				IncidentID: inc.ID, Reason: inc.Summary, Category: inc.Category}); err != nil {
+				TTL: ttl, Permanent: perm, Source: plugin.SourceOperator, RuleID: inc.RuleID,
+				IncidentID: inc.ID, Reason: inc.Summary, Category: inc.Category,
+				Domains: inc.Domains, Hosts: inc.Hosts}); err != nil {
 				return inc, nil, err
 			}
 		}
@@ -401,8 +473,8 @@ func (s *Service) UpdateRule(ctx context.Context, r plugin.SecurityRule) (plugin
 	if r.Threshold < 1 || r.Threshold > 100000 || r.MinDomains < 0 || r.MinDomains > 1000 {
 		return r, invalidf("threshold and min_domains are out of range")
 	}
-	if time.Duration(r.TTLSec)*time.Second <= 0 || time.Duration(r.TTLSec)*time.Second > plugin.MaxDecisionTTL {
-		return r, invalidf("ttl_sec must be positive and at most 30 days")
+	if r.TTLSec < 0 || time.Duration(r.TTLSec)*time.Second > plugin.MaxDecisionTTL {
+		return r, invalidf("ttl_sec must be between 0 (permanent) and 30 days")
 	}
 	if err := s.store.UpdateSecurityRule(ctx, r); err != nil {
 		return r, err
@@ -468,7 +540,8 @@ func (s *Service) Overview(ctx context.Context) (plugin.SecurityOverview, error)
 		return plugin.SecurityOverview{}, err
 	}
 	o := plugin.SecurityOverview{ActiveDecisions: c.ActiveDecisions, OpenIncidents: c.OpenIncidents,
-		PendingApprovals: c.PendingApprovals, AllowlistCount: c.Allowlist, BreakerTripped: s.breaker.TrippedRules(s.now())}
+		PendingApprovals: c.PendingApprovals, AllowlistCount: c.Allowlist, BreakerTripped: s.breaker.TrippedRules(s.now()),
+		AutoUnblock: s.autoUnblock}
 	for _, e := range s.disp.Statuses() {
 		o.EnforcersTotal++
 		if e.Healthy {

@@ -424,7 +424,7 @@ func TestUpdateRuleValidation(t *testing.T) {
 		"window":    func(x *plugin.SecurityRule) { x.WindowSec = 1 },
 		"window hi": func(x *plugin.SecurityRule) { x.WindowSec = 99999 },
 		"threshold": func(x *plugin.SecurityRule) { x.Threshold = 0 },
-		"ttl":       func(x *plugin.SecurityRule) { x.TTLSec = 0 },
+		"ttl":       func(x *plugin.SecurityRule) { x.TTLSec = -1 },
 		"ttl hi":    func(x *plugin.SecurityRule) { x.TTLSec = 99999999 },
 	}
 	for name, f := range mut {

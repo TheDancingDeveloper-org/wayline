@@ -120,8 +120,14 @@ type Security struct {
 	Enabled bool `json:"enabled"`
 	// Interval is how often the detector and the expiry sweep run.
 	Interval time.Duration `json:"interval"`
-	// DefaultTTL is the lifetime of a decision that names none.
+	// DefaultTTL is the lifetime of a decision that names none. Zero (written
+	// default_ttl: 0, 0s or never) means permanent and implies AutoUnblock
+	// false.
 	DefaultTTL time.Duration `json:"default_ttl"`
+	// AutoUnblock is nil or true when decisions may lapse by themselves. When
+	// it is false no decision Wayline makes ever expires: new blocks are
+	// permanent until an operator revokes or allowlists them.
+	AutoUnblock *bool `json:"auto_unblock,omitempty"`
 	// MaxAutoBlocks caps automatic enforcements per rule within
 	// BreakerWindow before the rule falls back to approve mode.
 	MaxAutoBlocks  int            `json:"max_auto_blocks_per_10m"`
@@ -143,7 +149,13 @@ type SecurityRule struct {
 	MinDomains int           `json:"min_domains,omitempty"`
 	TTL        time.Duration `json:"ttl,omitempty"`
 	Action     string        `json:"action,omitempty"`
+	// TTLNever marks an explicit ttl of 0, 0s or never: the rule's decisions
+	// are permanent.
+	TTLNever bool `json:"ttl_never,omitempty"`
 }
+
+// AutoUnblockEnabled reports whether decisions may expire by themselves.
+func (s Security) AutoUnblockEnabled() bool { return s.AutoUnblock == nil || *s.AutoUnblock }
 
 // Connector is one opt-in connector. Secrets never leave this process.
 type Connector struct {
@@ -183,6 +195,7 @@ type rawConfig struct {
 		Enabled       bool     `yaml:"enabled"`
 		Interval      string   `yaml:"interval"`
 		DefaultTTL    string   `yaml:"default_ttl"`
+		AutoUnblock   *bool    `yaml:"auto_unblock"`
 		MaxAutoBlocks *int     `yaml:"max_auto_blocks_per_10m"`
 		BreakerWindow string   `yaml:"breaker_window"`
 		ProtectedCIDR []string `yaml:"protected_cidrs"`
@@ -332,6 +345,15 @@ func positiveDuration(field, v string, def time.Duration) (time.Duration, error)
 	return d, nil
 }
 
+// neverDuration reports whether v asks for "no expiry": 0, 0s or never.
+func neverDuration(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "0", "0s", "never":
+		return true
+	}
+	return false
+}
+
 func parseSecurity(raw *rawConfig, c *Config) error {
 	r := raw.Security
 	sec := Security{Enabled: r.Enabled, MaxAutoBlocks: DefaultMaxAutoBlocks, Rules: map[string]SecurityRule{}}
@@ -339,8 +361,15 @@ func parseSecurity(raw *rawConfig, c *Config) error {
 	if sec.Interval, err = positiveDuration("security.interval", r.Interval, DefaultSecurityInterval); err != nil {
 		return err
 	}
-	if sec.DefaultTTL, err = positiveDuration("security.default_ttl", r.DefaultTTL, DefaultSecurityTTL); err != nil {
+	if neverDuration(r.DefaultTTL) {
+		f := false
+		sec.AutoUnblock = &f
+	} else if sec.DefaultTTL, err = positiveDuration("security.default_ttl", r.DefaultTTL, DefaultSecurityTTL); err != nil {
 		return err
+	}
+	if r.AutoUnblock != nil {
+		v := *r.AutoUnblock
+		sec.AutoUnblock = &v
 	}
 	if sec.DefaultTTL > MaxSecurityTTL {
 		return errors.New("config: security.default_ttl must be at most 720h")
@@ -386,7 +415,9 @@ func parseSecurity(raw *rawConfig, c *Config) error {
 		if o.Window, err = positiveDuration(field+".window", rr.Window, 0); err != nil {
 			return err
 		}
-		if o.TTL, err = positiveDuration(field+".ttl", rr.TTL, 0); err != nil {
+		if neverDuration(rr.TTL) {
+			o.TTLNever = true
+		} else if o.TTL, err = positiveDuration(field+".ttl", rr.TTL, 0); err != nil {
 			return err
 		}
 		if o.TTL > MaxSecurityTTL {

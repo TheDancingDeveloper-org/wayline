@@ -638,3 +638,26 @@ func TestNoteSanitised(t *testing.T) {
 		t.Errorf("note = %q (%d)", n[:40], len(n))
 	}
 }
+
+func TestPermanentRequestReportsNoExpiry(t *testing.T) {
+	ctx := context.Background()
+	for name, mk := range map[string]func(*testing.T, *fakeCF, func(*Config)) *Enforcer{"list": listEnforcer, "rule": ruleEnforcer} {
+		f := newFake()
+		e := mk(t, f, nil)
+		req := enfReq("203.0.113.9", plugin.ActionBlock)
+		req.TTLSec = 0
+		resp, err := e.Enforce(ctx, req)
+		if err != nil || !resp.Applied || resp.ExternalID == "" || resp.ExpiresAt != nil {
+			t.Fatalf("%s: permanent enforce = %+v, %v", name, resp, err)
+		}
+		// Dry runs report no expiry either, and a timed request still does.
+		req.DryRun = true
+		if resp, err = e.Enforce(ctx, req); err != nil || resp.ExpiresAt != nil {
+			t.Fatalf("%s: permanent dry run = %+v, %v", name, resp, err)
+		}
+		req.TTLSec, req.DryRun = 3600, false
+		if resp, err = e.Enforce(ctx, req); err != nil || resp.ExpiresAt == nil {
+			t.Fatalf("%s: timed enforce = %+v, %v", name, resp, err)
+		}
+	}
+}

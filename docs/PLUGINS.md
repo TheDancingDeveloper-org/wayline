@@ -221,13 +221,17 @@ failed revokes.
 security:
   enabled: true            # run the detector (default false)
   interval: 30s            # detector, expiry sweep and enforcer polling
-  default_ttl: 1h
+  default_ttl: 1h          # 0, 0s or never: permanent decisions (implies auto_unblock: false)
+  auto_unblock: true       # false: no decision Wayline makes ever expires (default true)
   max_auto_blocks_per_10m: 20
   breaker_window: 10m
   protected_cidrs: [198.51.100.0/24]
   allowlist: [203.0.113.5]
   rules:
-    http-4xx-spray: {mode: approve, threshold: 50}   # applied when first seeded
+    # Named fields are applied on every start, so editing server.yaml takes
+    # effect; fields you do not name keep what the operator set in the API.
+    http-4xx-spray: {mode: approve, threshold: 50}
+    port-scan-burst: {mode: enforce, ttl: never}      # ttl 0, 0s or never: permanent
 connectors:
   edge-fw:
     enabled: true
@@ -239,6 +243,19 @@ connectors:
     scopes: ip,cidr        # optional filters
     actions: block,challenge
 ```
+
+**Permanent decisions.** With `auto_unblock: false` (or `default_ttl: never`) every
+decision Wayline creates is permanent: `expires_at` is omitted, enforcers get
+`ttl_sec: 0`, and the expiry sweep never lifts it. Only an operator Revoke or an
+allowlist entry does. A rule with `ttl: never` (or `ttl_sec: 0` through
+`PATCH /api/v1/security/rules/{id}`) makes that rule's decisions permanent while
+others keep their TTL, and `ttl_sec` 0 or omitted on a manual block follows the
+default. `GET /api/v1/security/overview` reports `auto_unblock`. Enforcers must
+accept `ttl_sec: 0`: Cloudflare entries already persist until revoked, and the
+CrowdSec enforcer sends `87600h` (ten years) to the LAPI. Decisions carry the
+`domains` and `hosts` of the incident they came from; incidents list the `hosts`
+(observers and upstreams) a client touched, and severity rises with the number
+of domains (2+: one tier, 4+: critical) and hosts (3+: at least high).
 
 ### Enforcer protocol
 

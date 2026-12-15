@@ -465,3 +465,30 @@ func TestSecurityRoutesWorkWithoutConfiguredSecurity(t *testing.T) {
 }
 
 var _ = pluginsdk.APIVersion
+
+func TestSecurityPermanentDecisionsAndRuleTTLZero(t *testing.T) {
+	f := newSecFixture(t, true)
+	// ttl_sec 0 on a rule means permanent decisions.
+	p := f.do("PATCH", "/api/v1/security/rules/http-4xx-spray", operatorToken, `{"ttl_sec":0}`)
+	var rl plugin.SecurityRule
+	jsonOf(t, p, &rl)
+	if p.Code != 200 || rl.TTLSec != 0 {
+		t.Fatalf("patch ttl 0 = %d %s", p.Code, p.Body.String())
+	}
+	// The overview reports that decisions auto-unblock by default.
+	var ov plugin.SecurityOverview
+	jsonOf(t, f.do("GET", "/api/v1/security/overview", operatorToken, ""), &ov)
+	if !ov.AutoUnblock {
+		t.Fatalf("overview = %+v", ov)
+	}
+	// A timed decision carries expires_at; the JSON of a permanent one omits it.
+	d := f.block(t, `{"target":"203.0.113.9","ttl_sec":600}`)
+	if d.Permanent() {
+		t.Fatalf("timed decision is permanent: %+v", d)
+	}
+	perm := plugin.SecurityDecision{ID: "x", Target: "203.0.113.1"}
+	b, _ := json.Marshal(perm)
+	if strings.Contains(string(b), "expires_at") {
+		t.Fatalf("permanent decision json = %s", b)
+	}
+}

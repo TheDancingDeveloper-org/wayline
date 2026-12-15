@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -93,8 +94,8 @@ type SecurityRule struct {
 	WindowSec   int       `json:"window_sec"`
 	Threshold   int       `json:"threshold"`
 	MinDomains  int       `json:"min_domains,omitempty"`
-	Action      string    `json:"action"` // block or challenge
-	TTLSec      int       `json:"ttl_sec"`
+	Action      string    `json:"action"`  // block or challenge
+	TTLSec      int       `json:"ttl_sec"` // 0 means permanent decisions
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
@@ -110,6 +111,7 @@ type SecurityIncident struct {
 	Summary     string    `json:"summary"`
 	Note        string    `json:"note,omitempty"`
 	Domains     []string  `json:"domains"`
+	Hosts       []string  `json:"hosts,omitempty"`
 	SamplePaths []string  `json:"sample_paths"`
 	HitCount    int64     `json:"hit_count"`
 	FirstSeen   time.Time `json:"first_seen"`
@@ -120,22 +122,44 @@ type SecurityIncident struct {
 
 // SecurityDecision is a verdict about a target, from Wayline or a plugin.
 type SecurityDecision struct {
-	ID          string               `json:"id"`
-	Target      string               `json:"target"`
-	Scope       string               `json:"scope"`  // ip or cidr
-	Action      string               `json:"action"` // block, challenge or watch
-	Source      string               `json:"source"`
-	RuleID      string               `json:"rule_id,omitempty"`
-	IncidentID  string               `json:"incident_id,omitempty"`
-	Reason      string               `json:"reason,omitempty"`
-	Category    string               `json:"category,omitempty"`
-	Simulated   bool                 `json:"simulated"`
-	Status      string               `json:"status"`
-	CreatedAt   time.Time            `json:"created_at"`
+	ID         string    `json:"id"`
+	Target     string    `json:"target"`
+	Scope      string    `json:"scope"`  // ip or cidr
+	Action     string    `json:"action"` // block, challenge or watch
+	Source     string    `json:"source"`
+	RuleID     string    `json:"rule_id,omitempty"`
+	IncidentID string    `json:"incident_id,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+	Category   string    `json:"category,omitempty"`
+	Simulated  bool      `json:"simulated"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	// ExpiresAt is when the decision lapses by itself. The zero time marks a
+	// permanent decision: it never expires and only an explicit revoke or an
+	// allowlist entry lifts it. JSON omits expires_at for such a decision.
 	ExpiresAt   time.Time            `json:"expires_at"`
+	Domains     []string             `json:"domains,omitempty"`
+	Hosts       []string             `json:"hosts,omitempty"`
 	RevokedAt   *time.Time           `json:"revoked_at,omitempty"`
 	ExternalURL string               `json:"external_url,omitempty"`
 	Receipts    []EnforcementReceipt `json:"receipts"`
+}
+
+// Permanent reports whether the decision never expires by itself.
+func (d SecurityDecision) Permanent() bool { return d.ExpiresAt.IsZero() }
+
+// MarshalJSON omits expires_at for a permanent decision.
+func (d SecurityDecision) MarshalJSON() ([]byte, error) {
+	type plain SecurityDecision
+	out := struct {
+		plain
+		ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	}{plain: plain(d)}
+	if !d.ExpiresAt.IsZero() {
+		t := d.ExpiresAt
+		out.ExpiresAt = &t
+	}
+	return json.Marshal(out)
 }
 
 // EnforcementReceipt records what one enforcer did with one decision.
@@ -179,6 +203,9 @@ type SecurityOverview struct {
 	EnforcersHealthy int      `json:"enforcers_healthy"`
 	BreakerTripped   []string `json:"breaker_tripped"`
 	AllowlistCount   int      `json:"allowlist_count"`
+	// AutoUnblock is false when decisions never lapse by themselves and new
+	// blocks are permanent until an operator revokes or allowlists them.
+	AutoUnblock bool `json:"auto_unblock"`
 }
 
 // EnforceRequest is the body of an enforcer's POST /enforce.
@@ -187,10 +214,12 @@ type EnforceRequest struct {
 	Target     string `json:"target"`
 	Scope      string `json:"scope"`
 	Action     string `json:"action"`
-	TTLSec     int    `json:"ttl_sec"`
-	Reason     string `json:"reason,omitempty"`
-	Category   string `json:"category,omitempty"`
-	DryRun     bool   `json:"dry_run,omitempty"`
+	// TTLSec is the lifetime in seconds. Zero means permanent: the enforcer
+	// keeps the entry until Wayline revokes it.
+	TTLSec   int    `json:"ttl_sec"`
+	Reason   string `json:"reason,omitempty"`
+	Category string `json:"category,omitempty"`
+	DryRun   bool   `json:"dry_run,omitempty"`
 }
 
 // EnforceResponse is the answer to POST /enforce.
@@ -282,8 +311,8 @@ func (r EnforceRequest) Validate() error {
 	if r.Action != ActionBlock && r.Action != ActionChallenge {
 		return errors.New("action must be block or challenge")
 	}
-	if r.TTLSec <= 0 || time.Duration(r.TTLSec)*time.Second > MaxDecisionTTL {
-		return errors.New("ttl_sec must be positive and at most 30 days")
+	if r.TTLSec < 0 || time.Duration(r.TTLSec)*time.Second > MaxDecisionTTL {
+		return errors.New("ttl_sec must be between 0 (permanent) and 30 days")
 	}
 	if len(r.Reason) > 1024 || len(r.Category) > 128 {
 		return errors.New("reason or category too long")
