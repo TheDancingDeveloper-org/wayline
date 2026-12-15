@@ -325,3 +325,53 @@ func TestBuildMapThreatFromDecisionsAndAnnotations(t *testing.T) {
 		t.Fatalf("clean node has threat key: %s", b)
 	}
 }
+
+func TestBuildMapDeclaredEdgesDoNotActivateIdleNodes(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	put(t, st, plugin.Topology{
+		Entities: []plugin.Entity{
+			ent("svc:idle", "container", "idle-svc", "k8s", nil),
+			ent("pod:idle", "container", "idle-pod", "k8s", nil),
+			ent("domain:unused.example.com", "domain", "unused.example.com", "cloudflare", nil),
+			ent("host:idle-edge", "host", "idle-edge", "cloudflare", nil),
+			ent("dev:busy", "device", "busy", "opnsense", nil),
+			ent("domain:threat.example.com", "domain", "threat.example.com", "cloudflare", map[string]string{
+				"annotation.threat_status": "flagged", "annotation.threat_source": "intel"}),
+			ent("host:live", "host", "live", "agent", nil),
+		},
+		Bindings: []plugin.AddressBinding{
+			{EntityID: "dev:busy", IP: "192.168.1.20", Source: "static", Priority: 10, FirstSeen: now.Add(-2 * time.Hour), LastSeen: now},
+		},
+		Edges: []plugin.RouteEdge{
+			{ID: "k8s:1", FromEntityID: "svc:idle", ToEntityID: "pod:idle", Kind: "k8s_service", Source: "k8s"},
+			{ID: "cf:dns", FromEntityID: "domain:unused.example.com", ToEntityID: "host:idle-edge", Kind: "cloudflare_dns", Source: "cloudflare"},
+			{ID: "cf:live", FromEntityID: "domain:threat.example.com", ToEntityID: "host:live", Kind: "cloudflare_dns", Source: "cloudflare"},
+		},
+	})
+	if err := st.WriteMetrics(ctx, []plugin.HostMetricSnapshot{{Time: now.Add(-time.Minute), Host: "live", CPUPercent: 10}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteFlows(ctx, []plugin.FlowEvent{
+		{Time: now.Add(-10 * time.Minute), Observer: "fw", SrcIP: "192.168.1.20", DstIP: "8.8.8.8", SrcPort: 4000, DstPort: 53, Protocol: "udp", Bytes: 300, Packets: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := correlator.BuildMap(ctx, st, mapRange())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"svc:idle", "pod:idle", "domain:unused.example.com", "host:idle-edge"} {
+		if node(t, m, id).Active {
+			t.Errorf("%s: declared-only endpoint must not be active", id)
+		}
+	}
+	// Declared edges themselves stay in the map for Connected and All scopes.
+	mustEdge(t, m, "k8s_service", "svc:idle", "pod:idle")
+	mustEdge(t, m, "cloudflare_dns", "domain:unused.example.com", "host:idle-edge")
+	for _, id := range []string{"dev:busy", "domain:threat.example.com", "host:live", correlator.InternetNodeID} {
+		if !node(t, m, id).Active {
+			t.Errorf("%s: observed traffic, threat or live host metrics must be active", id)
+		}
+	}
+}

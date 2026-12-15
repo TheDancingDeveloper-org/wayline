@@ -20,15 +20,19 @@ import { safeHttpUrl } from "../components/EntityAnnotations";
 import { decisionFor, ttlLeft } from "../components/Threat";
 import {
   LaneHeader,
+  LaneMore,
   MapNodeCard,
   nodeStatus,
   type LaneFlowNode,
   type MapFlowNode,
+  type MoreFlowNode,
 } from "../components/map/MapNodeCard";
 import { RangeSelect } from "../components/RangeSelect";
 import {
+  capLanes,
   connectedRoute,
   edgeRoute,
+  MORE_HEIGHT,
   HEADER_HEIGHT,
   layoutMap,
   NODE_HEIGHT,
@@ -159,7 +163,7 @@ const LAYERS: { id: EdgeLayer; label: string }[] = [
   { id: "internet", label: "Internet" },
 ];
 
-const nodeTypes = { map: MapNodeCard, lane: LaneHeader };
+const nodeTypes = { map: MapNodeCard, lane: LaneHeader, more: LaneMore };
 const edgeTypes = { traffic: TrafficEdge };
 
 function toggle<T>(set: ReadonlySet<T>, v: T): Set<T> {
@@ -506,11 +510,12 @@ interface CanvasProps {
   selection: Selection;
   onSelect: (s: Selection) => void;
   fitKey: string;
+  search: string;
   /** Pan-first by default: nodes only move when the operator turns Arrange on. */
   arrange: boolean;
 }
 
-function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
+function Canvas({ view: full, selection, onSelect, fitKey, search, arrange }: CanvasProps) {
   const [hover, setHover] = useState<Selection>(null);
   // Touch taps emit emulated mouseenter events that never get a mouseleave, which
   // would leave a route stuck dimmed on iOS Safari. Hover only follows a real mouse.
@@ -519,7 +524,30 @@ function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
     if (!touching.current) setHover(s);
   };
   const flow = useReactFlow();
-  const layout = useMemo(() => layoutMap(view.nodes, view.edges), [view]);
+  const [expanded, setExpanded] = useState<ReadonlySet<MapTier>>(new Set());
+  const toggleLane = (t: MapTier) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(t)) next.add(t);
+      return next;
+    });
+  // Per-lane cap: selected, selected-route, search-hit and threat nodes are never hidden.
+  const lanesView = useMemo(() => {
+    const pinned = new Set<string>();
+    if (selection?.kind === "node") {
+      for (const id of connectedRoute([selection.id], full.edges)) pinned.add(id);
+    } else if (selection?.kind === "edge") {
+      const e = full.edges.find((x) => x.id === selection.id);
+      if (e) for (const id of edgeRoute(e, full.edges)) pinned.add(id);
+    }
+    if (search.trim()) for (const n of full.nodes) if (matchesSearch(n, search)) pinned.add(n.id);
+    return capLanes(full.nodes, { expanded, pinned });
+  }, [full, selection, search, expanded]);
+  const view = useMemo<View>(() => {
+    const ids = new Set(lanesView.nodes.map((n) => n.id));
+    return { ...full, nodes: lanesView.nodes, edges: full.edges.filter((e) => ids.has(e.from) && ids.has(e.to)) };
+  }, [full, lanesView]);
+  const layout = useMemo(() => layoutMap(view.nodes, view.edges, lanesView), [view, lanesView]);
   const focus = hover ?? selection;
   const route = useMemo(() => {
     if (!focus) return null;
@@ -536,13 +564,25 @@ function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
       id: `lane:${l.tier}`,
       type: "lane",
       position: { x: l.x, y: 0 },
-      data: { label: l.label, count: l.count },
+      data: { label: l.label, count: l.count, width: l.width, hidden: l.hidden, collapsible: l.collapsible, expanded: l.expanded, onToggle: () => toggleLane(l.tier) },
       draggable: false,
       selectable: false,
       focusable: false,
-      width: NODE_WIDTH,
+      width: l.width,
       height: 28,
     }));
+    const mores: MoreFlowNode[] = layout.lanes
+      .filter((l) => l.hidden > 0)
+      .map((l) => ({
+        id: `more:${l.tier}`,
+        type: "more",
+        position: { x: l.x, y: l.moreY },
+        data: { label: l.label, hidden: l.hidden, onToggle: () => toggleLane(l.tier) },
+        draggable: false,
+        selectable: false,
+        width: NODE_WIDTH,
+        height: MORE_HEIGHT,
+      }));
     const cards: MapFlowNode[] = view.nodes.map((n) => {
       const p = positions.get(n.id) ?? layout.positions.get(n.id) ?? { x: 0, y: HEADER_HEIGHT };
       return {
@@ -561,7 +601,7 @@ function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
         ariaLabel: `${n.name}, ${n.kind}, ${nodeStatus(n)}`,
       };
     });
-    return [...lanes, ...cards];
+    return [...lanes, ...mores, ...cards];
   }, [layout, positions, view.nodes, route, selection]);
 
   const edges = useMemo<TrafficFlowEdge[]>(
@@ -583,9 +623,9 @@ function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
   );
 
   useEffect(() => {
-    const id = requestAnimationFrame(() => void flow.fitView({ padding: 0.12, duration: 250 }));
+    const id = requestAnimationFrame(() => void flow.fitView({ padding: 0.12, duration: 250, minZoom: 0.4 }));
     return () => cancelAnimationFrame(id);
-  }, [fitKey, flow]);
+  }, [fitKey, flow, expanded]);
 
   return (
     <div
@@ -603,7 +643,7 @@ function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         fitView
-        fitViewOptions={{ padding: 0.12 }}
+        fitViewOptions={{ padding: 0.12, minZoom: 0.4 }}
         minZoom={0.15}
         maxZoom={2}
         nodesConnectable={false}
@@ -620,7 +660,7 @@ function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
           setPositions((prev) => {
             let next = prev;
             for (const c of changes) {
-              if (c.type === "position" && c.position && !c.id.startsWith("lane:")) {
+              if (c.type === "position" && c.position && !c.id.startsWith("lane:") && !c.id.startsWith("more:")) {
                 if (next === prev) next = new Map(prev);
                 next.set(c.id, { id: c.id, x: c.position.x, y: c.position.y });
               }
@@ -629,7 +669,7 @@ function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
           });
         }}
         onNodeClick={(_, n) => {
-          if (n.id.startsWith("lane:")) return;
+          if (n.id.startsWith("lane:") || n.id.startsWith("more:")) return;
           if (touching.current) setHover(null);
           onSelect({ kind: "node", id: n.id });
         }}
@@ -637,7 +677,7 @@ function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
           if (touching.current) setHover(null);
           onSelect({ kind: "edge", id: e.id });
         }}
-        onNodeMouseEnter={(_, n) => !n.id.startsWith("lane:") && hoverTo({ kind: "node", id: n.id })}
+        onNodeMouseEnter={(_, n) => !n.id.startsWith("lane:") && !n.id.startsWith("more:") && hoverTo({ kind: "node", id: n.id })}
         onNodeMouseLeave={() => setHover(null)}
         onEdgeMouseEnter={(_, e) => hoverTo({ kind: "edge", id: e.id })}
         onEdgeMouseLeave={() => setHover(null)}
@@ -802,7 +842,7 @@ function MapView({ map, range }: { map: MapResponse; range: RangeKey }) {
           }
         />
       ) : (
-        <Canvas view={view} selection={selection} onSelect={setSelection} fitKey={fitKey} arrange={arrange} />
+        <Canvas view={view} selection={selection} onSelect={setSelection} fitKey={fitKey} search={search} arrange={arrange} />
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Legend />

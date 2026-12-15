@@ -126,21 +126,67 @@ function NodeCard({ data, selected }: NodeProps<MapFlowNode>) {
 
 export const MapNodeCard = memo(NodeCard);
 
-export type LaneData = { label: string; count: number };
+export type LaneData = {
+  label: string;
+  count: number;
+  width: number;
+  hidden: number;
+  collapsible: boolean;
+  expanded: boolean;
+  onToggle?: () => void;
+};
 export type LaneFlowNode = Node<LaneData, "lane">;
 
-/** Floating column header aligned over its tier. */
+/** Floating column header spanning every sub-column of its tier. */
 function LaneHeaderInner({ data }: NodeProps<LaneFlowNode>) {
   return (
     <div
       data-testid="map-lane"
-      style={{ width: NODE_WIDTH }}
+      style={{ width: data.width }}
       className="flex items-center justify-between border-b border-[rgb(var(--ch-border))] pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[rgb(var(--ch-fg-muted))]"
     >
       <span>{data.label}</span>
-      <span className="rounded-full bg-[rgb(var(--ch-elevated))] px-1.5 font-mono">{data.count}</span>
+      <span className="flex items-center gap-2">
+        {data.collapsible && data.expanded && (
+          <button
+            type="button"
+            data-testid="lane-collapse"
+            className="nodrag nopan rounded border border-[rgb(var(--ch-border))] px-1.5 normal-case hover:bg-[rgb(var(--ch-surface-hover))]"
+            onClick={(e) => {
+              e.stopPropagation();
+              data.onToggle?.();
+            }}
+          >
+            Collapse
+          </button>
+        )}
+        <span className="rounded-full bg-[rgb(var(--ch-elevated))] px-1.5 font-mono">{data.count}</span>
+      </span>
     </div>
   );
 }
 
 export const LaneHeader = memo(LaneHeaderInner);
+
+export type MoreData = { label: string; hidden: number; onToggle?: () => void };
+export type MoreFlowNode = Node<MoreData, "more">;
+
+/** `+K more` footer that expands a collapsed lane. */
+function LaneMoreInner({ data }: NodeProps<MoreFlowNode>) {
+  return (
+    <button
+      type="button"
+      data-testid="lane-more"
+      aria-label={`Show ${data.hidden} more in ${data.label}`}
+      className="nodrag nopan w-full rounded-lg border border-dashed border-[rgb(var(--ch-border-strong))] px-3 py-2 text-sm text-[rgb(var(--ch-fg-muted))] hover:bg-[rgb(var(--ch-surface-hover))]"
+      onClick={(e) => {
+        e.stopPropagation();
+        data.onToggle?.();
+      }}
+    >
+      +{data.hidden} more
+    </button>
+  );
+}
+
+export const LaneMore = memo(LaneMoreInner);
