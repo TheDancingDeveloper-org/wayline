@@ -252,13 +252,65 @@ func DetectBruteforce(r plugin.SecurityRule, events []plugin.HttpEvent, from, to
 	return sortFindings(out)
 }
 
+// ephemeralPortMin is the start of the range clients draw source ports from
+// (the IANA/Linux ephemeral range). Return traffic from a server lands there.
+const ephemeralPortMin = 32768
+
+// flowKey identifies one local host and port talking to one remote host.
+type flowKey struct {
+	remote, local string
+	localPort     int
+}
+
+func normIP(s string) string {
+	ip, _, err := plugin.ParseTarget(s)
+	if err != nil {
+		return s
+	}
+	return ip
+}
+
+// outboundIndex records, for flows our side started in [from, to], the remote
+// ports each (remote, local, local port) reached. A zero remote port means the
+// collector did not report one.
+func outboundIndex(flows []plugin.FlowEvent, from, to time.Time) map[flowKey]map[int]bool {
+	idx := map[flowKey]map[int]bool{}
+	for _, f := range flows {
+		if !inWindow(f.Time, from, to) || IsExternal(f.SrcIP) || !IsExternal(f.DstIP) {
+			continue
+		}
+		k := flowKey{remote: normIP(f.DstIP), local: normIP(f.SrcIP), localPort: f.SrcPort}
+		if idx[k] == nil {
+			idx[k] = map[int]bool{}
+		}
+		idx[k][f.DstPort] = true
+	}
+	return idx
+}
+
+// isReturnFlow reports whether an inbound flow answers a connection our side
+// opened: it reverses an outbound flow of the same window, or it is addressed
+// to an ephemeral client port from a non-ephemeral (or unreported) source port.
+func isReturnFlow(f plugin.FlowEvent, out map[flowKey]map[int]bool) bool {
+	if f.DstPort >= ephemeralPortMin && f.SrcPort < ephemeralPortMin {
+		return true
+	}
+	ports := out[flowKey{remote: normIP(f.SrcIP), local: normIP(f.DstIP), localPort: f.DstPort}]
+	return ports != nil && (f.SrcPort == 0 || ports[f.SrcPort] || ports[0])
+}
+
 // DetectPortScans applies port-scan-burst: an external source reaching
 // Threshold distinct destination ports. Egress flows are skipped: their
-// source is ours.
+// source is ours. So is return traffic of connections we opened, which would
+// otherwise look like a source probing many ephemeral ports.
 func DetectPortScans(r plugin.SecurityRule, flows []plugin.FlowEvent, from, to time.Time) []Finding {
 	m := tallies{}
+	out := outboundIndex(flows, from, to)
 	for _, f := range flows {
 		if !inWindow(f.Time, from, to) || f.DstPort <= 0 || f.Direction == model.DirectionEgress || !IsExternal(f.SrcIP) || IsExternal(f.DstIP) {
+			continue
+		}
+		if isReturnFlow(f, out) {
 			continue
 		}
 		ip, _, err := plugin.ParseTarget(f.SrcIP)
@@ -269,7 +321,7 @@ func DetectPortScans(r plugin.SecurityRule, flows []plugin.FlowEvent, from, to t
 		t.add(f.Time)
 		t.ports[f.DstPort] = true
 	}
-	var out []Finding
+	var res []Finding
 	for ip, t := range m {
 		if len(t.ports) >= r.Threshold {
 			f := t.finding(ip, fmt.Sprintf("%d distinct destination ports probed", len(t.ports)))
@@ -282,10 +334,10 @@ func DetectPortScans(r plugin.SecurityRule, flows []plugin.FlowEvent, from, to t
 				f.Paths = append(f.Paths, fmt.Sprintf("port %d", p))
 			}
 			f.Hits = int64(len(t.ports))
-			out = append(out, f)
+			res = append(res, f)
 		}
 	}
-	return sortFindings(out)
+	return sortFindings(res)
 }
 
 func severityFor(rule string) string {
