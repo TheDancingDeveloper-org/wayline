@@ -16,7 +16,7 @@ jobs:
   # Both jobs always report so the required checks `go` and `web` are never
   # skipped or missing. Steps inside are gated on what exists and what changed.
   go:
-    runs-on: ubuntu-latest
+    runs-on: [rust-unpriv]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,7 +49,7 @@ jobs:
           version: v2.16
 
   web:
-    runs-on: ubuntu-latest
+    runs-on: ci-small
     steps:
       - uses: actions/checkout@v4
         with:
