@@ -332,7 +332,6 @@ func (e *estate) direction(src, dst string) string {
 	return ""
 }
 
-
 type talkerAcc struct {
 	bytes, flows int64
 	byDir        map[string]int64
