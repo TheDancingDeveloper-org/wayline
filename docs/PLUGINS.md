@@ -19,6 +19,11 @@ Starter templates:
 
 Both are exercised by the test suite.
 
+Kubernetes/k3s and Docker workload discovery are external plugins built on
+this SDK (`contrib/plugins/k8s` and `contrib/plugins/docker`), not part of
+Wayline core: `wayline-server` and `wayline-agent` stay container- and
+orchestrator-agnostic. See `contrib/plugins/README.md`.
+
 A gRPC transport is not provided yet; the HTTP/JSON contract below is the
 stable surface.
 

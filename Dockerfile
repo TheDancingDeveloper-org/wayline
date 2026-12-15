@@ -64,7 +64,7 @@ USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/wayline-agent"]
 CMD ["-config", "/etc/wayline/agent.yaml"]
 
-# ---- plugins: contrib plugins (loki-goflow2, cadastre, egressy) ------------
+# ---- plugins: contrib plugins (loki-goflow2, cadastre, egressy, k8s, docker) ------------
 FROM go-base AS plugins-build
 ARG TARGETOS
 ARG TARGETARCH
@@ -74,11 +74,17 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-cadastre ./contrib/plugins/cadastre && \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-egressy ./contrib/plugins/egressy
+    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-egressy ./contrib/plugins/egressy && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-k8s ./contrib/plugins/k8s && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/wayline-plugin-docker ./contrib/plugins/docker
 
 FROM gcr.io/distroless/static-debian12:nonroot AS plugins
 COPY --from=plugins-build /out/wayline-plugin-loki-goflow2 /usr/local/bin/wayline-plugin-loki-goflow2
 COPY --from=plugins-build /out/wayline-plugin-cadastre /usr/local/bin/wayline-plugin-cadastre
 COPY --from=plugins-build /out/wayline-plugin-egressy /usr/local/bin/wayline-plugin-egressy
+COPY --from=plugins-build /out/wayline-plugin-k8s /usr/local/bin/wayline-plugin-k8s
+COPY --from=plugins-build /out/wayline-plugin-docker /usr/local/bin/wayline-plugin-docker
 USER 65532:65532
 # No default entrypoint: pick a plugin binary as the command.

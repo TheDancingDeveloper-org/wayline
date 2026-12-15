@@ -58,7 +58,9 @@ Built-in connectors, each opt-in and off by default: `cloudflare`, `opnsense`,
 
 External plugins speak an HTTP/gRPC ingest protocol, and a pull-webhook
 enricher protocol lets Wayline ask an external service to annotate an entity
-or event. Connector secrets are never logged or returned by the API.
+or event. Kubernetes/k3s and Docker workload discovery are such external
+plugins (`contrib/plugins/k8s`, `contrib/plugins/docker`), not built into
+core. Connector secrets are never logged or returned by the API.
 
 ## 5. Host agent (`wayline-agent`)
 
