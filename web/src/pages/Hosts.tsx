@@ -1,4 +1,4 @@
-import { Badge, Drawer, EmptyState, PageHeader, Progress, Tabs } from "@braedonsaunders/appkit-ui";
+import { Badge, Drawer, EmptyState, PageContainer, PageHeader, Progress, Tabs } from "@braedonsaunders/appkit-ui";
 import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api";
@@ -100,7 +100,7 @@ export function Hosts() {
   );
 
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <PageContainer className="flex flex-col gap-6">
       <PageHeader title="Hosts & Devices" description="Agent hosts, tailnet peers and LAN devices" />
       <Async state={state}>
         {({ hosts, entities }) => {
@@ -173,7 +173,7 @@ export function Hosts() {
           );
         }}
       </Async>
-    </div>
+    </PageContainer>
   );
 }
 

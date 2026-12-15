@@ -1,4 +1,4 @@
-import { Badge, PageHeader } from "@braedonsaunders/appkit-ui";
+import { Badge, PageContainer, PageHeader } from "@braedonsaunders/appkit-ui";
 import {
   DashboardMetricCard,
   DashboardPanel,
@@ -31,7 +31,7 @@ export function Overview() {
   const secs = rangeSeconds[range];
 
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <PageContainer className="flex flex-col gap-6">
       <PageHeader
         title="Overview"
         description="Ingress and egress at a glance"
@@ -130,6 +130,6 @@ export function Overview() {
           );
         }}
       </Async>
-    </div>
+    </PageContainer>
   );
 }

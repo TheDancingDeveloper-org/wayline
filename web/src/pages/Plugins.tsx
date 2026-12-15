@@ -1,4 +1,4 @@
-import { Badge, EmptyState, PageHeader } from "@braedonsaunders/appkit-ui";
+import { Badge, EmptyState, PageContainer, PageHeader } from "@braedonsaunders/appkit-ui";
 import { api } from "../api";
 import { Async } from "../components/Async";
 import { ago } from "../format";
@@ -24,7 +24,7 @@ export function Plugins() {
   );
 
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <PageContainer className="flex flex-col gap-6">
       <PageHeader title="Plugins & Agents" description="Connector health, agent enrollment and server configuration" />
       <Async state={state}>
         {({ plugins, config }) => (
@@ -114,6 +114,6 @@ export function Plugins() {
           </>
         )}
       </Async>
-    </div>
+    </PageContainer>
   );
 }

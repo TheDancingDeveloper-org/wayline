@@ -1,4 +1,4 @@
-import { Badge, EmptyState, Input, PageHeader } from "@braedonsaunders/appkit-ui";
+import { Badge, EmptyState, Input, PageContainer, PageHeader } from "@braedonsaunders/appkit-ui";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -60,7 +60,7 @@ export function Domains() {
   );
 
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <PageContainer className="flex flex-col gap-6">
       <PageHeader
         title="Domains & Ingress"
         description="Public names and the path their requests take to a landing host"
@@ -133,6 +133,6 @@ export function Domains() {
           );
         }}
       </Async>
-    </div>
+    </PageContainer>
   );
 }
