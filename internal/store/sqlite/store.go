@@ -336,6 +336,21 @@ CREATE TABLE IF NOT EXISTS security_settings (
 	updated_at INTEGER NOT NULL
 );
 `,
+	// 5: rules reported by plugins, keyed by (source, id).
+	`
+CREATE TABLE IF NOT EXISTS external_security_rules (
+	source TEXT NOT NULL,
+	id TEXT NOT NULL,
+	collection TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL DEFAULT '',
+	description TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	version TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (source, id)
+);
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

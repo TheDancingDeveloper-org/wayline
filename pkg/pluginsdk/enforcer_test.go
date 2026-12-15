@@ -220,3 +220,27 @@ func TestClientPushDecisionsErrorHidesToken(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestClientPushRules(t *testing.T) {
+	var got struct {
+		Rules []plugin.ExternalSecurityRule `json:"rules"`
+	}
+	var auth, path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, path = r.Header.Get("Authorization"), r.Method+" "+r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = fmt.Fprintf(w, `{"accepted":%d}`, len(got.Rules))
+	}))
+	defer srv.Close()
+	c, err := pluginsdk.NewClient(srv.URL, pluginsdk.NewToken("wl_plug_abc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := c.PushRules(context.Background(), []plugin.ExternalSecurityRule{{ID: "a", Collection: "c", Enabled: true}})
+	if err != nil || n != 1 {
+		t.Fatalf("push = %d, %v", n, err)
+	}
+	if path != "POST /api/v1/plugins/rules" || auth != "Bearer wl_plug_abc" || got.Rules[0].Collection != "c" {
+		t.Fatalf("request: %s %s %+v", path, auth, got)
+	}
+}

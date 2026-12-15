@@ -24,6 +24,9 @@
 //	CROWDSEC_PUBLIC_URL          optional URL for the "crowdsec" deep link
 //	CROWDSEC_TTL                 decision cache lifetime (default 30s)
 //	CROWDSEC_INTERVAL            push interval (default 60s)
+//	CROWDSEC_COLLECTIONS_DIR     enabled hub collections (default /etc/crowdsec/collections)
+//	CROWDSEC_SCENARIOS_DIR       enabled hub scenarios (default /etc/crowdsec/scenarios)
+//	CROWDSEC_HUB_ENABLED         false disables rule reporting (default: auto-detect)
 //
 // Opt-in enforcement (off by default):
 //
@@ -108,6 +111,7 @@ func run() error {
 		}
 		slog.Info("crowdsec plugin pushing", "interval", cfg.Interval.String())
 		go RunDecisionPush(ctx, p, client, cfg.Interval, slog.Default())
+		go RunRulesPush(ctx, cfg.Hub, client, cfg.Interval, slog.Default())
 		RunPush(ctx, p, client, cfg.Interval, slog.Default())
 		return nil
 	}
@@ -136,6 +140,7 @@ func run() error {
 			slog.Warn("crowdsec plugin registration failed", "err", err)
 		}
 		go RunDecisionPush(ctx, p, client, cfg.Interval, slog.Default())
+		go RunRulesPush(ctx, cfg.Hub, client, cfg.Interval, slog.Default())
 	}
 	srv := &http.Server{
 		Addr:              addr,

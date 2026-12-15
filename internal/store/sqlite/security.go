@@ -91,6 +91,55 @@ func (s *Store) ListSecurityRules(ctx context.Context) ([]plugin.SecurityRule, e
 	return out, rows.Err()
 }
 
+// ReplaceExternalRules swaps one source's reported rules in one transaction.
+func (s *Store) ReplaceExternalRules(ctx context.Context, source string, rules []plugin.ExternalSecurityRule) error {
+	if source == "" {
+		return errors.New("sqlite: external rule source is required")
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM external_security_rules WHERE source = ?`, source); err != nil {
+			return err
+		}
+		at := ns(s.now())
+		for _, r := range rules {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO external_security_rules
+				(source, id, collection, name, description, category, version, enabled, updated_at)
+				VALUES (?,?,?,?,?,?,?,?,?)
+				ON CONFLICT (source, id) DO UPDATE SET collection=excluded.collection, name=excluded.name,
+				description=excluded.description, category=excluded.category, version=excluded.version,
+				enabled=excluded.enabled, updated_at=excluded.updated_at`,
+				source, r.ID, r.Collection, r.Name, r.Description, r.Category, r.Version, boolInt(r.Enabled), at); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ListExternalRules returns every plugin-reported rule.
+func (s *Store) ListExternalRules(ctx context.Context) ([]plugin.ExternalSecurityRule, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT source, id, collection, name, description, category, version, enabled, updated_at
+		FROM external_security_rules ORDER BY source, collection, name, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []plugin.ExternalSecurityRule{}
+	for rows.Next() {
+		var r plugin.ExternalSecurityRule
+		var en int
+		var at int64
+		if err := rows.Scan(&r.Source, &r.ID, &r.Collection, &r.Name, &r.Description, &r.Category, &r.Version, &en, &at); err != nil {
+			return nil, err
+		}
+		r.Enabled = en != 0
+		r.ReadOnly = true
+		r.UpdatedAt = fromNS(at)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // GetSecurityRule returns one rule or plugin.ErrNotFound.
 func (s *Store) GetSecurityRule(ctx context.Context, id string) (plugin.SecurityRule, error) {
 	r, err := scanRule(s.r.QueryRowContext(ctx, `SELECT `+ruleCols+` FROM security_rules WHERE id = ?`, id))

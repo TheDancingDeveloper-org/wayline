@@ -99,6 +99,28 @@ type SecurityRule struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// SourceWayline is the source of Wayline's own built-in, editable rules.
+const SourceWayline = "wayline"
+
+// MaxExternalRules bounds the rules one source may report.
+const MaxExternalRules = 1000
+
+// ExternalSecurityRule is a detection rule, collection member or scenario a
+// plugin reports from the system it watches. Wayline only displays it: it is
+// always read-only and is replaced wholesale on each report.
+type ExternalSecurityRule struct {
+	ID          string    `json:"id"`
+	Source      string    `json:"source"`
+	Collection  string    `json:"collection,omitempty"`
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	Category    string    `json:"category,omitempty"`
+	Version     string    `json:"version,omitempty"`
+	Enabled     bool      `json:"enabled"`
+	ReadOnly    bool      `json:"read_only"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 // SecurityIncident is something suspicious a rule or a plugin noticed.
 type SecurityIncident struct {
 	ID          string    `json:"id"`
@@ -396,6 +418,13 @@ type SecurityStore interface {
 	ListSecurityRules(ctx context.Context) ([]SecurityRule, error)
 	GetSecurityRule(ctx context.Context, id string) (SecurityRule, error)
 	UpdateSecurityRule(ctx context.Context, r SecurityRule) error
+
+	// ReplaceExternalRules atomically replaces every rule the source
+	// reported with rules, so a rule left out disappears.
+	ReplaceExternalRules(ctx context.Context, source string, rules []ExternalSecurityRule) error
+	// ListExternalRules returns the reported rules ordered by source,
+	// collection and name.
+	ListExternalRules(ctx context.Context) ([]ExternalSecurityRule, error)
 
 	// UpsertIncident merges inc into the latest incident for the same
 	// (rule_id, target) seen within cooldown before inc.LastSeen, else

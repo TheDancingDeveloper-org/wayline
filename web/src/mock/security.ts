@@ -6,6 +6,7 @@ import type {
   AllowlistEntry,
   BlockRequest,
   EnforcerStatus,
+  ExternalSecurityRule,
   SecurityDecision,
   SecurityIncident,
   SecurityOverview,
@@ -27,6 +28,7 @@ export interface MockResult {
 
 interface State {
   rules: SecurityRule[];
+  externalRules: ExternalSecurityRule[];
   incidents: SecurityIncident[];
   decisions: SecurityDecision[];
   allowlist: AllowlistEntry[];
@@ -35,9 +37,31 @@ interface State {
   seq: number;
 }
 
+const ext = (collection: string, name: string, description: string, category = "scenario"): ExternalSecurityRule => ({
+  id: `${collection}#${name}`,
+  source: "intel-feed",
+  collection,
+  name,
+  description,
+  category,
+  enabled: true,
+  read_only: true,
+  updated_at: "2026-01-01T00:00:00Z",
+});
+
+/** Rules a plugin reports, grouped by collection. */
+const externalRules: ExternalSecurityRule[] = [
+  { ...ext("acme/web-scenarios", "acme/web-scenarios", "Web attack scenarios", "collection"), id: "collection:acme/web-scenarios" },
+  ext("acme/web-scenarios", "acme/http-probing", "Detect URL probing"),
+  ext("acme/web-scenarios", "acme/http-crawl", "Detect aggressive crawlers"),
+  { ...ext("acme/remote-login", "acme/remote-login", "Remote login protection", "collection"), id: "collection:acme/remote-login" },
+  ext("acme/remote-login", "acme/login-bf", "Detect login brute force"),
+];
+
 const fresh = (): State => ({
   policy: { auto_block_min_severity: "medium", auto_unblock: false },
   rules: structuredClone(securityRules),
+  externalRules: structuredClone(externalRules),
   incidents: structuredClone(securityIncidents),
   decisions: structuredClone(securityDecisions),
   allowlist: structuredClone(securityAllowlist),
@@ -48,8 +72,9 @@ const fresh = (): State => ({
 let state = fresh();
 
 /** Tests: back to the fixtures. `enforcers` overrides the registered set. */
-export function resetSecurityMock(o: { enforcers?: EnforcerStatus[] } = {}): void {
+export function resetSecurityMock(o: { enforcers?: EnforcerStatus[]; externalRules?: ExternalSecurityRule[] } = {}): void {
   state = fresh();
+  if (o.externalRules) state.externalRules = structuredClone(o.externalRules);
   if (o.enforcers) state.enforcers = structuredClone(o.enforcers);
 }
 
@@ -248,9 +273,10 @@ export function mockSecurity(method: string, path: string, q: Record<string, unk
       return ok(state.policy);
     }
     case "GET rules":
-      return ok({ rules: state.rules, detector_enabled: true });
+      return ok({ rules: state.rules, external_rules: state.externalRules, detector_enabled: true });
     case "PATCH rules/:id": {
       const r = state.rules.find((x) => x.id === id);
+      if (!r && state.externalRules.some((x) => x.id === decodeURIComponent(id ?? ""))) return err(403, "this rule is managed by an external plugin and is read-only");
       if (!r) return err(404, "not found");
       if (typeof b.mode === "string") {
         if (!["observe", "approve", "enforce"].includes(b.mode)) return err(400, "mode must be observe, approve or enforce");
