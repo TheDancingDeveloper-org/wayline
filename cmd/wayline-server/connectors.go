@@ -18,6 +18,7 @@ import (
 	"github.com/TheDancingDeveloper-org/wayline/internal/connectors/tailscale"
 	"github.com/TheDancingDeveloper-org/wayline/internal/connectors/traefik"
 	"github.com/TheDancingDeveloper-org/wayline/internal/correlator"
+	"github.com/TheDancingDeveloper-org/wayline/internal/plugins/external"
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
 )
 
@@ -30,6 +31,7 @@ const (
 type built struct {
 	topology  []topologyJob
 	flows     []plugin.FlowSource
+	webhooks  []*external.Runner
 	anomalies time.Duration
 }
 
@@ -73,6 +75,11 @@ func buildConnectors(cfg *config.Config, log *slog.Logger) (built, error) {
 			p = traefik.New(name, c)
 		case "netflow":
 			b.flows = append(b.flows, netflow.New(name, c, log))
+		case "webhook":
+			var r *external.Runner
+			if r, err = external.New(name, c, external.Options{Logger: log}); err == nil {
+				b.webhooks = append(b.webhooks, r)
+			}
 		default:
 			log.Warn("connector kind is not built in; skipping", "connector", name, "kind", kind)
 			continue
@@ -84,7 +91,7 @@ func buildConnectors(cfg *config.Config, log *slog.Logger) (built, error) {
 			b.topology = append(b.topology, topologyJob{p: p, interval: interval})
 		}
 	}
-	if len(b.topology) > 0 || len(b.flows) > 0 {
+	if len(b.topology) > 0 || len(b.flows) > 0 || len(b.webhooks) > 0 {
 		b.anomalies = defaultAnomalyInterval
 	}
 	return b, nil
@@ -133,6 +140,11 @@ func runConnectors(ctx context.Context, b built, store plugin.Store, log *slog.L
 				log.Error("flow connector stopped", "connector", f.ID(), "err", err)
 			}
 		})
+	}
+	// Each webhook plugin runs on its own goroutine with its own timeout and
+	// circuit breaker, so a broken plugin cannot stall the others.
+	for _, r := range b.webhooks {
+		wg.Go(func() { r.Run(ctx, store) })
 	}
 	if b.anomalies > 0 {
 		wg.Go(func() { anomalyLoop(ctx, b.anomalies, store, log) })

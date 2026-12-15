@@ -80,3 +80,28 @@ func TestConnectorConfigErrorsNeverLeakSecrets(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestWebhookConnectorWiring(t *testing.T) {
+	cfg, err := config.Loader{}.Parse([]byte("connectors:\n  cmdb:\n    enabled: true\n    type: webhook\n    url: https://plugin.example.test\n    bearer_token: hook-SECRET\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	b, err := buildConnectors(cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.webhooks) != 1 || b.webhooks[0].ID() != "cmdb" || b.anomalies == 0 {
+		t.Fatalf("built = %+v", b)
+	}
+	bad, err := config.Loader{}.Parse([]byte("connectors:\n  cmdb:\n    enabled: true\n    type: webhook\n    url: http://plugin.example.test\n    bearer_token: hook-SECRET\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildConnectors(bad, slog.New(slog.NewTextHandler(&logs, nil))); err == nil || strings.Contains(err.Error(), "hook-SECRET") {
+		t.Fatalf("plain-http webhook err = %v", err)
+	}
+	if strings.Contains(logs.String(), "hook-SECRET") {
+		t.Fatal("secret logged")
+	}
+}

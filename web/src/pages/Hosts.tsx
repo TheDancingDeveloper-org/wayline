@@ -1,8 +1,9 @@
-import { Badge, EmptyState, PageHeader, Progress, Tabs } from "@braedonsaunders/appkit-ui";
+import { Badge, Drawer, EmptyState, PageHeader, Progress, Tabs } from "@braedonsaunders/appkit-ui";
 import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api";
 import { Async } from "../components/Async";
+import { EntityAnnotations, safeHttpUrl } from "../components/EntityAnnotations";
 import { ago, bytes, num, pct } from "../format";
 import { useLoad } from "../hooks";
 import type { Entity, HostSummary } from "../types";
@@ -24,16 +25,7 @@ const TABS = [
   ...["host", "device", "domain", "tunnel", "proxy"].map((value) => ({ value, label: KIND_LABEL[value]! })),
 ];
 
-/** Only http(s) URLs from an untrusted agent payload may become links. */
-export function safeHttpUrl(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const u = new URL(raw);
-    return u.protocol === "http:" || u.protocol === "https:" ? u.href : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export { safeHttpUrl };
 
 export function HostCard({ h }: { h: HostSummary }) {
   const m = h.latest;
@@ -97,6 +89,7 @@ export function HostCard({ h }: { h: HostSummary }) {
 
 export function Hosts() {
   const [kind, setKind] = useState("all");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const state = useLoad(
     async () => {
       const [hosts, topo] = await Promise.all([api.hosts(), api.entities()]);
@@ -149,7 +142,20 @@ export function Hosts() {
                       </thead>
                       <tbody>
                         {list.map((e) => (
-                          <tr key={e.id} className="border-t" data-testid="entity-row">
+                          <tr
+                            key={e.id}
+                            className="cursor-pointer border-t hover:bg-muted/50"
+                            data-testid="entity-row"
+                            tabIndex={0}
+                            aria-label={`Show details for ${e.name}`}
+                            onClick={() => setSelectedId(e.id)}
+                            onKeyDown={(ev) => {
+                              if (ev.key === "Enter" || ev.key === " ") {
+                                ev.preventDefault();
+                                setSelectedId(e.id);
+                              }
+                            }}
+                          >
                             <td className="p-2">{e.name}</td>
                             <td className="p-2">{KIND_LABEL[e.kind] ?? e.kind}</td>
                             <td className="p-2 tabular-nums">{e.labels?.ip ?? "–"}</td>
@@ -162,10 +168,46 @@ export function Hosts() {
                   </div>
                 )}
               </section>
+              <EntityDrawer entity={entities.find((e) => e.id === selectedId)} onClose={() => setSelectedId(null)} />
             </>
           );
         }}
       </Async>
     </div>
+  );
+}
+
+/** Entity metadata plus any plugin-supplied annotations and links. */
+export function EntityDrawer({ entity, onClose }: { entity?: Entity; onClose: () => void }) {
+  const core = Object.entries(entity?.labels ?? {})
+    .filter(([k]) => !k.startsWith("annotation.") && !k.startsWith("link."))
+    .sort(([a], [b]) => a.localeCompare(b));
+  return (
+    <Drawer open={entity !== undefined} onClose={onClose} size="md" title={entity?.name ?? "Entity"} description={entity?.id}>
+      {entity && (
+        <div className="flex flex-col gap-4">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm" aria-label="Entity metadata">
+            <dt className="text-muted-foreground">Kind</dt>
+            <dd>{KIND_LABEL[entity.kind] ?? entity.kind}</dd>
+            <dt className="text-muted-foreground">Source</dt>
+            <dd>{entity.source ?? "–"}</dd>
+            <dt className="text-muted-foreground">Zone</dt>
+            <dd>{entity.zone_id ?? "–"}</dd>
+            <dt className="text-muted-foreground">Updated</dt>
+            <dd>{ago(entity.updated_at)}</dd>
+            {core.map(([k, v]) => (
+              <div key={k} className="contents">
+                <dt className="text-muted-foreground">{k}</dt>
+                <dd className="break-all">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          <section aria-label="Plugin annotations" className="flex flex-col gap-2">
+            <h3 className="text-sm font-medium">Plugin annotations</h3>
+            <EntityAnnotations labels={entity.labels} />
+          </section>
+        </div>
+      )}
+    </Drawer>
   );
 }
