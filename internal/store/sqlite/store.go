@@ -316,6 +316,12 @@ CREATE TABLE security_allowlist (
 	created_at INTEGER NOT NULL
 );
 `,
+	// 3: impacted hosts on incidents; impacted domains and hosts on decisions.
+	`
+ALTER TABLE security_incidents ADD COLUMN hosts_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE security_decisions ADD COLUMN domains_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE security_decisions ADD COLUMN hosts_json TEXT NOT NULL DEFAULT '[]';
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -32,6 +32,7 @@ func boolInt(b bool) int {
 // sample path lists.
 const (
 	maxIncidentDomains = 50
+	maxIncidentHosts   = 50
 	maxIncidentPaths   = 20
 )
 
@@ -119,14 +120,14 @@ func (s *Store) UpdateSecurityRule(ctx context.Context, r plugin.SecurityRule) e
 // --- incidents ---
 
 const incidentCols = `id, rule_id, category, severity, source, target, status, summary, note, domains, sample_paths,
-	hit_count, first_seen, last_seen, decision_id, external_url`
+	hit_count, first_seen, last_seen, decision_id, external_url, hosts_json`
 
 func scanIncident(sc interface{ Scan(...any) error }) (plugin.SecurityIncident, error) {
 	var i plugin.SecurityIncident
-	var doms, paths string
+	var doms, paths, hosts string
 	var first, last int64
 	err := sc.Scan(&i.ID, &i.RuleID, &i.Category, &i.Severity, &i.Source, &i.Target, &i.Status, &i.Summary, &i.Note,
-		&doms, &paths, &i.HitCount, &first, &last, &i.DecisionID, &i.ExternalURL)
+		&doms, &paths, &i.HitCount, &first, &last, &i.DecisionID, &i.ExternalURL, &hosts)
 	if err != nil {
 		return i, err
 	}
@@ -136,6 +137,9 @@ func scanIncident(sc interface{ Scan(...any) error }) (plugin.SecurityIncident, 
 	}
 	if json.Unmarshal([]byte(paths), &i.SamplePaths) != nil || i.SamplePaths == nil {
 		i.SamplePaths = []string{}
+	}
+	if json.Unmarshal([]byte(hosts), &i.Hosts) != nil || i.Hosts == nil {
+		i.Hosts = []string{}
 	}
 	return i, nil
 }
@@ -154,6 +158,28 @@ func mergeCapped(a, b []string, limit int) []string {
 		out = []string{}
 	}
 	return out
+}
+
+// severityRank orders severities; an unknown or empty one ranks lowest.
+func severityRank(s string) int {
+	switch s {
+	case plugin.SeverityLow:
+		return 1
+	case plugin.SeverityMedium:
+		return 2
+	case plugin.SeverityHigh:
+		return 3
+	case plugin.SeverityCritical:
+		return 4
+	}
+	return 0
+}
+
+func nonNilStrings(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
 }
 
 func mustJSON(v any) string {
@@ -192,11 +218,12 @@ func (s *Store) UpsertIncident(ctx context.Context, inc plugin.SecurityIncident,
 				inc.ID = newSecurityID("inc_")
 			}
 			inc.Domains = mergeCapped(nil, inc.Domains, maxIncidentDomains)
+			inc.Hosts = mergeCapped(nil, inc.Hosts, maxIncidentHosts)
 			inc.SamplePaths = mergeCapped(nil, inc.SamplePaths, maxIncidentPaths)
-			_, err := tx.ExecContext(ctx, `INSERT INTO security_incidents (`+incidentCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			_, err := tx.ExecContext(ctx, `INSERT INTO security_incidents (`+incidentCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				inc.ID, inc.RuleID, inc.Category, inc.Severity, inc.Source, inc.Target, inc.Status, inc.Summary, inc.Note,
 				mustJSON(inc.Domains), mustJSON(inc.SamplePaths), inc.HitCount, ns(inc.FirstSeen), ns(inc.LastSeen),
-				inc.DecisionID, inc.ExternalURL)
+				inc.DecisionID, inc.ExternalURL, mustJSON(inc.Hosts))
 			out, created = inc, true
 			return err
 		case err != nil:
@@ -209,11 +236,14 @@ func (s *Store) UpsertIncident(ctx context.Context, inc plugin.SecurityIncident,
 			cur.LastSeen = inc.LastSeen
 		}
 		cur.Domains = mergeCapped(cur.Domains, inc.Domains, maxIncidentDomains)
+		cur.Hosts = mergeCapped(cur.Hosts, inc.Hosts, maxIncidentHosts)
 		cur.SamplePaths = mergeCapped(cur.SamplePaths, inc.SamplePaths, maxIncidentPaths)
 		if inc.Summary != "" {
 			cur.Summary = inc.Summary
 		}
-		if inc.Severity != "" {
+		// An incident only escalates: a client that reaches more domains moves
+		// up a tier at once, and a quieter later pass never moves it back down.
+		if severityRank(inc.Severity) > severityRank(cur.Severity) {
 			cur.Severity = inc.Severity
 		}
 		if inc.Note != "" {
@@ -223,9 +253,9 @@ func (s *Store) UpsertIncident(ctx context.Context, inc plugin.SecurityIncident,
 			cur.ExternalURL = inc.ExternalURL
 		}
 		out = cur
-		_, err = tx.ExecContext(ctx, `UPDATE security_incidents SET severity=?, summary=?, note=?, domains=?, sample_paths=?,
+		_, err = tx.ExecContext(ctx, `UPDATE security_incidents SET severity=?, summary=?, note=?, domains=?, hosts_json=?, sample_paths=?,
 			hit_count=?, last_seen=?, external_url=? WHERE id=?`,
-			cur.Severity, cur.Summary, cur.Note, mustJSON(cur.Domains), mustJSON(cur.SamplePaths), cur.HitCount,
+			cur.Severity, cur.Summary, cur.Note, mustJSON(cur.Domains), mustJSON(cur.Hosts), mustJSON(cur.SamplePaths), cur.HitCount,
 			ns(cur.LastSeen), cur.ExternalURL, cur.ID)
 		return err
 	})
@@ -288,20 +318,31 @@ func (s *Store) UpdateIncidentStatus(ctx context.Context, id, status, decisionID
 // --- decisions ---
 
 const decisionCols = `id, target, scope, action, source, rule_id, incident_id, reason, category, simulated, status,
-	created_at, expires_at, revoked_at, external_url`
+	created_at, expires_at, revoked_at, external_url, domains_json, hosts_json`
 
 func scanDecision(sc interface{ Scan(...any) error }) (plugin.SecurityDecision, error) {
 	var d plugin.SecurityDecision
 	var sim int
 	var created, expires int64
 	var revoked sql.NullInt64
+	var doms, hosts string
 	err := sc.Scan(&d.ID, &d.Target, &d.Scope, &d.Action, &d.Source, &d.RuleID, &d.IncidentID, &d.Reason, &d.Category,
-		&sim, &d.Status, &created, &expires, &revoked, &d.ExternalURL)
+		&sim, &d.Status, &created, &expires, &revoked, &d.ExternalURL, &doms, &hosts)
 	if err != nil {
 		return d, err
 	}
 	d.Simulated = sim != 0
-	d.CreatedAt, d.ExpiresAt = fromNS(created), fromNS(expires)
+	d.CreatedAt = fromNS(created)
+	// A stored expiry of 0 marks a permanent decision (the zero time).
+	if expires != 0 {
+		d.ExpiresAt = fromNS(expires)
+	}
+	if json.Unmarshal([]byte(doms), &d.Domains) != nil || d.Domains == nil {
+		d.Domains = []string{}
+	}
+	if json.Unmarshal([]byte(hosts), &d.Hosts) != nil || d.Hosts == nil {
+		d.Hosts = []string{}
+	}
 	if revoked.Valid {
 		t := fromNS(revoked.Int64)
 		d.RevokedAt = &t
@@ -315,9 +356,6 @@ func (s *Store) PutDecision(ctx context.Context, d plugin.SecurityDecision) erro
 	if d.Target == "" || !plugin.ValidScope(d.Scope) || !plugin.ValidAction(d.Action) {
 		return errors.New("sqlite: decision target, scope and action are required")
 	}
-	if d.ExpiresAt.IsZero() {
-		return errors.New("sqlite: a decision needs an expiry")
-	}
 	if d.ID == "" {
 		d.ID = newSecurityID("dec_")
 	}
@@ -327,18 +365,23 @@ func (s *Store) PutDecision(ctx context.Context, d plugin.SecurityDecision) erro
 	if d.CreatedAt.IsZero() {
 		d.CreatedAt = s.now()
 	}
+	var expires int64 // 0 stores a permanent decision
+	if !d.ExpiresAt.IsZero() {
+		expires = ns(d.ExpiresAt)
+	}
 	var revoked any
 	if d.RevokedAt != nil {
 		revoked = ns(*d.RevokedAt)
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO security_decisions (`+decisionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		_, err := tx.ExecContext(ctx, `INSERT INTO security_decisions (`+decisionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT (id) DO UPDATE SET target=excluded.target, scope=excluded.scope, action=excluded.action,
 				source=excluded.source, rule_id=excluded.rule_id, incident_id=excluded.incident_id, reason=excluded.reason,
 				category=excluded.category, simulated=excluded.simulated, status=excluded.status,
-				expires_at=excluded.expires_at, revoked_at=excluded.revoked_at, external_url=excluded.external_url`,
+				expires_at=excluded.expires_at, revoked_at=excluded.revoked_at, external_url=excluded.external_url,
+					domains_json=excluded.domains_json, hosts_json=excluded.hosts_json`,
 			d.ID, d.Target, d.Scope, d.Action, d.Source, d.RuleID, d.IncidentID, d.Reason, d.Category, boolInt(d.Simulated),
-			d.Status, ns(d.CreatedAt), ns(d.ExpiresAt), revoked, d.ExternalURL)
+			d.Status, ns(d.CreatedAt), expires, revoked, d.ExternalURL, mustJSON(nonNilStrings(d.Domains)), mustJSON(nonNilStrings(d.Hosts)))
 		return err
 	})
 }
@@ -430,7 +473,7 @@ func (s *Store) ListDecisions(ctx context.Context, q plugin.DecisionQuery) ([]pl
 
 // ActiveDecisions lists active, unexpired decisions.
 func (s *Store) ActiveDecisions(ctx context.Context) ([]plugin.SecurityDecision, error) {
-	return s.queryDecisions(ctx, `WHERE status = 'active' AND expires_at > ? ORDER BY created_at DESC, id`, ns(s.now()))
+	return s.queryDecisions(ctx, `WHERE status = 'active' AND (expires_at = 0 OR expires_at > ?) ORDER BY created_at DESC, id`, ns(s.now()))
 }
 
 // RevokeDecision marks an active decision revoked. It returns
@@ -459,11 +502,13 @@ func (s *Store) RevokeDecision(ctx context.Context, id string, at time.Time) err
 }
 
 // ExpireDecisions marks active decisions past their expiry as expired.
+// Permanent decisions (expires_at 0) are never touched: only an explicit
+// revoke or an allowlist entry lifts them.
 func (s *Store) ExpireDecisions(ctx context.Context) ([]plugin.SecurityDecision, error) {
 	now := ns(s.now())
 	var ids []string
 	err := s.write(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM security_decisions WHERE status = 'active' AND expires_at <= ?`, now)
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM security_decisions WHERE status = 'active' AND expires_at > 0 AND expires_at <= ?`, now)
 		if err != nil {
 			return err
 		}
@@ -480,7 +525,7 @@ func (s *Store) ExpireDecisions(ctx context.Context) ([]plugin.SecurityDecision,
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE security_decisions SET status = 'expired' WHERE status = 'active' AND expires_at <= ?`, now)
+		_, err = tx.ExecContext(ctx, `UPDATE security_decisions SET status = 'expired' WHERE status = 'active' AND expires_at > 0 AND expires_at <= ?`, now)
 		return err
 	})
 	if err != nil || len(ids) == 0 {
@@ -634,7 +679,7 @@ func (s *Store) DeleteAllowlist(ctx context.Context, id string) error {
 func (s *Store) SecurityCounts(ctx context.Context) (plugin.SecurityCounts, error) {
 	var c plugin.SecurityCounts
 	err := s.r.QueryRowContext(ctx, `SELECT
-		(SELECT COUNT(*) FROM security_decisions WHERE status = 'active' AND expires_at > ?),
+		(SELECT COUNT(*) FROM security_decisions WHERE status = 'active' AND (expires_at = 0 OR expires_at > ?)),
 		(SELECT COUNT(*) FROM security_incidents WHERE status = 'open'),
 		(SELECT COUNT(*) FROM security_incidents i JOIN security_rules r ON r.id = i.rule_id
 			WHERE i.status = 'open' AND r.mode = 'approve'),

@@ -282,3 +282,43 @@ func TestSecurityRejectsBadValues(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityNoAutoUnblock(t *testing.T) {
+	for name, y := range map[string]string{
+		"default_ttl 0":     "security:\n  default_ttl: 0\n",
+		"default_ttl 0s":    "security:\n  default_ttl: 0s\n",
+		"default_ttl never": "security:\n  default_ttl: never\n",
+		"auto_unblock":      "security:\n  auto_unblock: false\n  default_ttl: 4h\n",
+	} {
+		c, err := loader().Parse([]byte(y))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if c.Security.AutoUnblockEnabled() || c.Security.AutoUnblock == nil {
+			t.Errorf("%s: auto unblock still on: %+v", name, c.Security)
+		}
+	}
+	// A config written before auto_unblock existed keeps expiring decisions.
+	for _, y := range []string{"security:\n  default_ttl: 4h\n", "security:\n  enabled: true\n", "security:\n  auto_unblock: true\n  default_ttl: 4h\n"} {
+		c, err := loader().Parse([]byte(y))
+		if err != nil || !c.Security.AutoUnblockEnabled() {
+			t.Errorf("%q: %+v, %v", y, c.Security, err)
+		}
+	}
+	c, _ := loader().Parse([]byte("security:\n  default_ttl: never\n"))
+	if c.Security.DefaultTTL != 0 {
+		t.Errorf("default ttl = %s", c.Security.DefaultTTL)
+	}
+	c, err := loader().Parse([]byte("security:\n  rules:\n    a:\n      ttl: never\n    b:\n      ttl: 0s\n    c:\n      ttl: \"0\"\n    d:\n      ttl: 1h\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if r := c.Security.Rules[id]; !r.TTLNever || r.TTL != 0 {
+			t.Errorf("rule %s = %+v", id, r)
+		}
+	}
+	if r := c.Security.Rules["d"]; r.TTLNever || r.TTL.String() != "1h0m0s" {
+		t.Errorf("rule d = %+v", r)
+	}
+}

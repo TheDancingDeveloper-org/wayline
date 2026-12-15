@@ -642,3 +642,28 @@ func TestCheckTarget(t *testing.T) {
 }
 
 func slogDiscard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func TestEnforcePermanentSendsTenYearDuration(t *testing.T) {
+	f := newFakeLAPI()
+	e := newEnforcer(t, f)
+	r := req("203.0.113.9", plugin.ActionBlock)
+	r.TTLSec = 0
+	resp, err := e.Enforce(context.Background(), r)
+	if err != nil || !resp.Applied || resp.ExpiresAt != nil {
+		t.Fatalf("resp = %+v, %v", resp, err)
+	}
+	d := f.alertBody["decisions"].([]any)[0].(map[string]any)
+	if d["duration"] != "87600h" {
+		t.Errorf("duration = %v", d["duration"])
+	}
+	// stop_at is ten years out, so the LAPI keeps the ban until Wayline revokes it.
+	start, _ := time.Parse(time.RFC3339, d["start_at"].(string))
+	stop, _ := time.Parse(time.RFC3339, d["stop_at"].(string))
+	if got := stop.Sub(start); got != PermanentDuration {
+		t.Errorf("stop-start = %s", got)
+	}
+	r.DryRun = true
+	if resp, err = e.Enforce(context.Background(), r); err != nil || !resp.DryRun || resp.ExpiresAt != nil {
+		t.Fatalf("dry run = %+v, %v", resp, err)
+	}
+}

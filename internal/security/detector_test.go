@@ -70,7 +70,7 @@ func TestDetectScanners(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		evs = append(evs, ev(at, "a.example", "/phpmyadmin/index.php", 404, "203.0.113.11"))
 	}
-	got := DetectScanners(r, evs, from, to)
+	got := DetectScanners(r, evs, from, to, nil)
 	if len(got) != 2 {
 		t.Fatalf("findings = %+v", got)
 	}
@@ -112,7 +112,7 @@ func TestDetectSpray(t *testing.T) {
 	for i := 0; i < 30; i++ { // 200s do not count
 		evs = append(evs, ev(at, "a.example", fmt.Sprintf("/ok%d", i), 200, "203.0.113.23"))
 	}
-	got := DetectSpray(r, evs, t0.Add(-5*time.Minute), t0)
+	got := DetectSpray(r, evs, t0.Add(-5*time.Minute), t0, nil)
 	if len(got) != 1 || got[0].Target != "203.0.113.20" || got[0].Hits != 30 {
 		t.Fatalf("findings = %+v", got)
 	}
@@ -138,7 +138,7 @@ func TestDetectBruteforce(t *testing.T) {
 	for i := 0; i < 19; i++ {
 		evs = append(evs, ev(at, "a.example", "/wp-login.php", 401, "203.0.113.33"))
 	}
-	got := DetectBruteforce(r, evs, t0.Add(-5*time.Minute), t0)
+	got := DetectBruteforce(r, evs, t0.Add(-5*time.Minute), t0, nil)
 	if len(got) != 1 || got[0].Target != "203.0.113.30" || got[0].Hits != 20 {
 		t.Fatalf("findings = %+v", got)
 	}
@@ -161,7 +161,7 @@ func TestDetectPortScans(t *testing.T) {
 		fs = append(fs, plugin.FlowEvent{Time: at, Observer: "fw", SrcIP: "10.0.0.9", DstIP: "203.0.113.50", DstPort: 3000 + p, Protocol: "tcp"})
 		fs = append(fs, plugin.FlowEvent{Time: at, Observer: "fw", SrcIP: "203.0.113.43", DstIP: "198.51.100.1", DstPort: 4000 + p, Protocol: "tcp", Direction: "egress"})
 	}
-	got := DetectPortScans(r, fs, t0.Add(-5*time.Minute), t0)
+	got := DetectPortScans(r, fs, t0.Add(-5*time.Minute), t0, nil)
 	if len(got) != 1 || got[0].Target != "203.0.113.40" || got[0].Hits != 15 || !strings.HasPrefix(got[0].Paths[0], "port ") {
 		t.Fatalf("findings = %+v", got)
 	}
@@ -185,7 +185,7 @@ func TestDetectPortScansIgnoresReturnFlows(t *testing.T) {
 		fs = append(fs, fl("192.168.1.31", 3000+i, "198.51.100.8", 9000))
 		fs = append(fs, fl("198.51.100.8", 0, "192.168.1.31", 3000+i))
 	}
-	if got := DetectPortScans(r, fs, from, to); len(got) != 0 {
+	if got := DetectPortScans(r, fs, from, to, nil); len(got) != 0 {
 		t.Fatalf("return flows fired: %+v", got)
 	}
 
@@ -197,7 +197,7 @@ func TestDetectPortScansIgnoresReturnFlows(t *testing.T) {
 	for i := 0; i < 15; i++ { // high ports from an ephemeral source, no outbound match
 		fs = append(fs, fl("203.0.113.61", 50000, "192.168.1.20", 33000+i))
 	}
-	got := DetectPortScans(r, fs, from, to)
+	got := DetectPortScans(r, fs, from, to, nil)
 	if len(got) != 2 || got[0].Target != "203.0.113.60" || got[1].Target != "203.0.113.61" || got[0].Hits != 15 || got[1].Hits != 15 {
 		t.Fatalf("findings = %+v", got)
 	}

@@ -74,7 +74,10 @@ func BuiltinRules(cfg config.Security) []plugin.SecurityRule {
 		if o.Window > 0 {
 			rules[i].WindowSec = int(o.Window.Seconds())
 		}
-		if o.TTL > 0 {
+		switch {
+		case o.TTLNever:
+			rules[i].TTLSec = 0
+		case o.TTL > 0:
 			rules[i].TTLSec = int(o.TTL.Seconds())
 		}
 		if o.Action != "" {
@@ -89,6 +92,7 @@ type Finding struct {
 	Target  string
 	Hits    int64
 	Domains []string
+	Hosts   []string
 	Paths   []string
 	First   time.Time
 	Last    time.Time
@@ -98,6 +102,7 @@ type Finding struct {
 type tally struct {
 	hits    int64
 	domains map[string]bool
+	hosts   map[string]bool
 	paths   map[string]bool
 	ports   map[int]bool
 	first   time.Time
@@ -119,7 +124,7 @@ type tallies map[string]*tally
 func (m tallies) get(ip string) *tally {
 	t := m[ip]
 	if t == nil {
-		t = &tally{domains: map[string]bool{}, paths: map[string]bool{}, ports: map[int]bool{}}
+		t = &tally{domains: map[string]bool{}, hosts: map[string]bool{}, paths: map[string]bool{}, ports: map[int]bool{}}
 		m[ip] = t
 	}
 	return t
@@ -130,15 +135,47 @@ func (t *tally) finding(ip, summary string) Finding {
 	for d := range t.domains {
 		f.Domains = append(f.Domains, d)
 	}
+	for h := range t.hosts {
+		f.Hosts = append(f.Hosts, h)
+	}
 	for p := range t.paths {
 		f.Paths = append(f.Paths, p)
 	}
+	slices.Sort(f.Hosts)
 	slices.Sort(f.Domains)
 	slices.Sort(f.Paths)
 	if len(f.Paths) > sampleLimit {
 		f.Paths = f.Paths[:sampleLimit]
 	}
 	return f
+}
+
+// HostNames resolves an address to the name of the host that holds it. A nil
+// HostNames resolves nothing.
+type HostNames map[string]string
+
+// Name returns the host name for ip, or "".
+func (h HostNames) Name(ip string) string {
+	if h == nil || ip == "" {
+		return ""
+	}
+	return h[normIP(ip)]
+}
+
+// addHTTP records the hosts an HTTP event touched: the observer that saw it
+// and the upstream that served it. A raw upstream address is kept only when
+// nothing names the event's host, so it does not add noise.
+func (t *tally) addHTTP(e plugin.HttpEvent, names HostNames) {
+	t.domains[strings.ToLower(e.Host)] = true
+	t.paths[e.Path] = true
+	if e.Observer != "" {
+		t.hosts[e.Observer] = true
+	}
+	if n := names.Name(e.UpstreamIP); n != "" {
+		t.hosts[n] = true
+	} else if e.Observer == "" && e.UpstreamIP != "" {
+		t.hosts[e.UpstreamIP] = true
+	}
 }
 
 func sortFindings(fs []Finding) []Finding {
@@ -175,7 +212,7 @@ func isAuthPath(path string) bool {
 }
 
 // DetectScanners applies multi-domain-scanner to events in [from, to].
-func DetectScanners(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time.Time) []Finding {
+func DetectScanners(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time.Time, names HostNames) []Finding {
 	m := tallies{}
 	for _, e := range events {
 		if !inWindow(e.Time, from, to) || !isProbe(e.Path) {
@@ -187,8 +224,7 @@ func DetectScanners(r plugin.SecurityRule, events []plugin.HttpEvent, from, to t
 		}
 		t := m.get(ip)
 		t.add(e.Time)
-		t.domains[strings.ToLower(e.Host)] = true
-		t.paths[e.Path] = true
+		t.addHTTP(e, names)
 	}
 	var out []Finding
 	for ip, t := range m {
@@ -201,7 +237,7 @@ func DetectScanners(r plugin.SecurityRule, events []plugin.HttpEvent, from, to t
 
 // DetectSpray applies http-4xx-spray: Threshold 403/404 responses across at
 // least half as many distinct paths.
-func DetectSpray(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time.Time) []Finding {
+func DetectSpray(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time.Time, names HostNames) []Finding {
 	m := tallies{}
 	for _, e := range events {
 		if !inWindow(e.Time, from, to) || (e.Status != 403 && e.Status != 404) {
@@ -213,8 +249,7 @@ func DetectSpray(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time
 		}
 		t := m.get(ip)
 		t.add(e.Time)
-		t.domains[strings.ToLower(e.Host)] = true
-		t.paths[e.Path] = true
+		t.addHTTP(e, names)
 	}
 	minPaths := max(r.Threshold/2, 1)
 	var out []Finding
@@ -228,7 +263,7 @@ func DetectSpray(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time
 
 // DetectBruteforce applies auth-bruteforce: Threshold 401/403/429 responses on
 // auth, login or API paths.
-func DetectBruteforce(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time.Time) []Finding {
+func DetectBruteforce(r plugin.SecurityRule, events []plugin.HttpEvent, from, to time.Time, names HostNames) []Finding {
 	m := tallies{}
 	for _, e := range events {
 		if !inWindow(e.Time, from, to) || (e.Status != 401 && e.Status != 403 && e.Status != 429) || !isAuthPath(e.Path) {
@@ -240,8 +275,7 @@ func DetectBruteforce(r plugin.SecurityRule, events []plugin.HttpEvent, from, to
 		}
 		t := m.get(ip)
 		t.add(e.Time)
-		t.domains[strings.ToLower(e.Host)] = true
-		t.paths[e.Path] = true
+		t.addHTTP(e, names)
 	}
 	var out []Finding
 	for ip, t := range m {
@@ -303,7 +337,7 @@ func isReturnFlow(f plugin.FlowEvent, out map[flowKey]map[int]bool) bool {
 // Threshold distinct destination ports. Egress flows are skipped: their
 // source is ours. So is return traffic of connections we opened, which would
 // otherwise look like a source probing many ephemeral ports.
-func DetectPortScans(r plugin.SecurityRule, flows []plugin.FlowEvent, from, to time.Time) []Finding {
+func DetectPortScans(r plugin.SecurityRule, flows []plugin.FlowEvent, from, to time.Time, names HostNames) []Finding {
 	m := tallies{}
 	out := outboundIndex(flows, from, to)
 	for _, f := range flows {
@@ -320,6 +354,14 @@ func DetectPortScans(r plugin.SecurityRule, flows []plugin.FlowEvent, from, to t
 		t := m.get(ip)
 		t.add(f.Time)
 		t.ports[f.DstPort] = true
+		if f.Observer != "" {
+			t.hosts[f.Observer] = true
+		}
+		if n := names.Name(f.DstIP); n != "" {
+			t.hosts[n] = true
+		} else if dst := normIP(f.DstIP); dst != "" {
+			t.hosts[dst] = true
+		}
 	}
 	var res []Finding
 	for ip, t := range m {
@@ -340,11 +382,56 @@ func DetectPortScans(r plugin.SecurityRule, flows []plugin.FlowEvent, from, to t
 	return sortFindings(res)
 }
 
-func severityFor(rule string) string {
+// severityFor grades an incident. Rules start at medium (auth-bruteforce at
+// high); a client that reaches two or more domains moves up one tier, four or
+// more is critical, and three or more hosts make it at least high.
+func severityFor(rule string, domainCount, hostCount int) string {
+	tiers := []string{plugin.SeverityLow, plugin.SeverityMedium, plugin.SeverityHigh, plugin.SeverityCritical}
+	level := 1 // medium
 	if rule == RuleAuthBruteforce {
-		return plugin.SeverityHigh
+		level = 2
 	}
-	return plugin.SeverityMedium
+	switch {
+	case domainCount >= 4:
+		level = 3
+	case domainCount >= 2:
+		level++
+	}
+	if hostCount >= 3 {
+		level = max(level, 2)
+	}
+	return tiers[min(level, 3)]
+}
+
+func severityRank(s string) int {
+	return slices.Index([]string{"", plugin.SeverityLow, plugin.SeverityMedium, plugin.SeverityHigh, plugin.SeverityCritical}, s)
+}
+
+// hostNames maps each address a binding currently holds to a host name: the
+// binding's hostname, else its entity's name, else the entity id.
+func (s *Service) hostNames(ctx context.Context) HostNames {
+	bs, err := s.store.ListCurrentBindings(ctx)
+	if err != nil {
+		return nil
+	}
+	ents := map[string]string{}
+	if el, ok := s.store.(interface {
+		ListEntities(context.Context) ([]plugin.Entity, error)
+	}); ok {
+		if es, err := el.ListEntities(ctx); err == nil {
+			for _, e := range es {
+				ents[e.ID] = e.Name
+			}
+		}
+	}
+	out := HostNames{}
+	for _, b := range bs {
+		name := cmp.Or(b.Hostname, ents[b.EntityID], b.EntityID)
+		if name != "" {
+			out[normIP(b.IP)] = name
+		}
+	}
+	return out
 }
 
 // Detect runs one pass of the enabled built-in rules over recent events and
@@ -385,6 +472,7 @@ func (s *Service) Detect(ctx context.Context) (int, error) {
 			return 0, err
 		}
 	}
+	names := s.hostNames(ctx)
 	total := 0
 	for _, r := range rules {
 		if !r.Enabled || r.Threshold <= 0 || r.WindowSec <= 0 {
@@ -394,13 +482,13 @@ func (s *Service) Detect(ctx context.Context) (int, error) {
 		var fs []Finding
 		switch r.ID {
 		case RuleMultiDomainScanner:
-			fs = DetectScanners(r, events, from, now)
+			fs = DetectScanners(r, events, from, now, names)
 		case RuleHTTP4xxSpray:
-			fs = DetectSpray(r, events, from, now)
+			fs = DetectSpray(r, events, from, now, names)
 		case RuleAuthBruteforce:
-			fs = DetectBruteforce(r, events, from, now)
+			fs = DetectBruteforce(r, events, from, now, names)
 		case RulePortScanBurst:
-			fs = DetectPortScans(r, flows, from, now)
+			fs = DetectPortScans(r, flows, from, now, names)
 		default:
 			continue
 		}
@@ -419,12 +507,20 @@ func (s *Service) Detect(ctx context.Context) (int, error) {
 // circuit breaker before creating a decision.
 func (s *Service) handleFinding(ctx context.Context, r plugin.SecurityRule, f Finding) error {
 	inc, _, err := s.store.UpsertIncident(ctx, plugin.SecurityIncident{
-		RuleID: r.ID, Category: r.Category, Severity: severityFor(r.ID), Source: plugin.SourceDetector,
-		Target: f.Target, Status: plugin.IncidentOpen, Summary: f.Summary, Domains: f.Domains, SamplePaths: f.Paths,
+		RuleID: r.ID, Category: r.Category, Severity: severityFor(r.ID, len(f.Domains), len(f.Hosts)), Source: plugin.SourceDetector,
+		Target: f.Target, Status: plugin.IncidentOpen, Summary: f.Summary, Domains: f.Domains, Hosts: f.Hosts, SamplePaths: f.Paths,
 		HitCount: f.Hits, FirstSeen: f.First, LastSeen: f.Last,
 	}, time.Duration(r.WindowSec)*time.Second)
 	if err != nil {
 		return err
+	}
+	// Passes see overlapping windows, so the merged incident may span more
+	// domains or hosts than this pass did: grade it on the merged lists.
+	if sev := severityFor(r.ID, len(inc.Domains), len(inc.Hosts)); severityRank(sev) > severityRank(inc.Severity) {
+		if inc, _, err = s.store.UpsertIncident(ctx, plugin.SecurityIncident{RuleID: r.ID, Target: f.Target, Severity: sev,
+			LastSeen: f.Last}, time.Duration(r.WindowSec)*time.Second); err != nil {
+			return err
+		}
 	}
 	if inc.Status == plugin.IncidentEnforced || inc.Status == plugin.IncidentApproved {
 		// Its decision has run out and the client is still at it: reopen.
@@ -474,9 +570,11 @@ func (s *Service) autoEnforce(ctx context.Context, r plugin.SecurityRule, inc pl
 		}
 		return hold("not enforced: circuit breaker tripped; the rule now needs approval")
 	}
+	ttl, perm := ruleSpecTTL(r)
 	d, err := s.createDecision(ctx, decisionSpec{
-		Target: inc.Target, Action: r.Action, TTL: time.Duration(r.TTLSec) * time.Second, Source: plugin.SourceDetector,
+		Target: inc.Target, Action: r.Action, TTL: ttl, Permanent: perm, Source: plugin.SourceDetector,
 		RuleID: r.ID, IncidentID: inc.ID, Reason: inc.Summary, Category: inc.Category,
+		Domains: inc.Domains, Hosts: inc.Hosts,
 	})
 	if err != nil {
 		return err

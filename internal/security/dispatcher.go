@@ -301,7 +301,10 @@ func (d *Dispatcher) EnforceAll(ctx context.Context, dec plugin.SecurityDecision
 	if d == nil {
 		return nil
 	}
-	ttl := max(int(dec.ExpiresAt.Sub(dec.CreatedAt).Seconds()), 1)
+	ttl := 0 // permanent: the enforcer keeps it until revoked
+	if !dec.Permanent() {
+		ttl = max(int(dec.ExpiresAt.Sub(dec.CreatedAt).Seconds()), 1)
+	}
 	out := []plugin.EnforcementReceipt{}
 	for _, e := range d.Enforcers {
 		if !e.Supports(dec) {

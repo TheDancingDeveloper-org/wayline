@@ -392,7 +392,14 @@ func (e *Enforcer) Enforce(ctx context.Context, req plugin.EnforceRequest) (plug
 	if err := CheckTarget(req.Target); err != nil {
 		return plugin.EnforceResponse{}, err
 	}
-	exp := e.now().Add(time.Duration(req.TTLSec) * time.Second)
+	// Cloudflare list items and access rules do not expire by themselves, so
+	// a request with ttl_sec 0 (permanent) is applied as it is and no expiry
+	// is reported. Wayline lifts the entry with Revoke.
+	var exp *time.Time
+	if req.TTLSec > 0 {
+		t := e.now().Add(time.Duration(req.TTLSec) * time.Second)
+		exp = &t
+	}
 	if e.Cfg.Mode == ModeList && req.Action != plugin.ActionBlock {
 		return plugin.EnforceResponse{}, errors.New("list mode supports only the block action")
 	}
@@ -407,7 +414,7 @@ func (e *Enforcer) Enforce(ctx context.Context, req plugin.EnforceRequest) (plug
 		}
 	}
 	if e.dryRun(req.DryRun) {
-		return plugin.EnforceResponse{DryRun: true, ExpiresAt: &exp}, nil
+		return plugin.EnforceResponse{DryRun: true, ExpiresAt: exp}, nil
 	}
 	var id string
 	var err error
@@ -419,7 +426,7 @@ func (e *Enforcer) Enforce(ctx context.Context, req plugin.EnforceRequest) (plug
 	if err != nil {
 		return plugin.EnforceResponse{}, err
 	}
-	return plugin.EnforceResponse{Applied: true, ExternalID: id, ExpiresAt: &exp}, nil
+	return plugin.EnforceResponse{Applied: true, ExternalID: id, ExpiresAt: exp}, nil
 }
 
 // Revoke implements pluginsdk.Enforcer. It makes no write while the global

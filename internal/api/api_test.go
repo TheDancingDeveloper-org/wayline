@@ -173,6 +173,16 @@ func TestT4AuthRejection(t *testing.T) {
 	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &o) != nil || o.FlowCount != 2 || o.HTTPRequests != 2 {
 		t.Errorf("overview: %d %s", r.Code, r.Body.String())
 	}
+	// The richer overview fields are always present, as empty collections at worst.
+	for _, key := range []string{`"direction_totals":{`, `"http_status":{`, `"series":[`, `"top_talkers":[`, `"entity_counts":{`,
+		`"ingress_bytes"`, `"avg_duration_ms"`, `"by_source"`, `"by_kind"`, `"flow_bytes"`} {
+		if !strings.Contains(r.Body.String(), key) {
+			t.Errorf("overview lacks %s: %s", key, r.Body.String())
+		}
+	}
+	if len(o.Series) == 0 || o.HTTPStatus.S2xx+o.HTTPStatus.S3xx+o.HTTPStatus.S4xx+o.HTTPStatus.S5xx != 2 {
+		t.Errorf("overview detail: %+v", o)
+	}
 	r = f.do("GET", "/api/v1/http?since=2h&host=EXAMPLE.test&limit=5", operatorToken, "")
 	if r.Code != 200 || strings.Count(r.Body.String(), `"host":"example.test"`) != 2 {
 		t.Errorf("http events: %d %s", r.Code, r.Body.String())

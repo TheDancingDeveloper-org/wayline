@@ -139,7 +139,7 @@ func TestEnforcerHandlerStrictBodies(t *testing.T) {
 		"scope mismatch":  `{"decision_id":"d","target":"203.0.113.0/24","scope":"ip","action":"block","ttl_sec":60}`,
 		"non canonical":   `{"decision_id":"d","target":"203.0.113.9/32","scope":"ip","action":"block","ttl_sec":60}`,
 		"bad action":      `{"decision_id":"d","target":"203.0.113.9","scope":"ip","action":"watch","ttl_sec":60}`,
-		"zero ttl":        `{"decision_id":"d","target":"203.0.113.9","scope":"ip","action":"block","ttl_sec":0}`,
+		"negative ttl":    `{"decision_id":"d","target":"203.0.113.9","scope":"ip","action":"block","ttl_sec":-1}`,
 		"huge ttl":        `{"decision_id":"d","target":"203.0.113.9","scope":"ip","action":"block","ttl_sec":99999999}`,
 		"long reason":     `{"decision_id":"d","target":"203.0.113.9","scope":"ip","action":"block","ttl_sec":60,"reason":"` + strings.Repeat("x", 2000) + `"}`,
 		"wrong type":      `{"decision_id":5,"target":"203.0.113.9","scope":"ip","action":"block","ttl_sec":60}`,

@@ -314,6 +314,62 @@ type OverviewSummary struct {
 	HTTPErrors   int64     `json:"http_errors"`
 	Since        time.Time `json:"since"`
 	Until        time.Time `json:"until"`
+
+	// The fields below extend the overview without changing the ones above.
+	DirectionTotals DirectionTotals  `json:"direction_totals"`
+	HTTPStatus      HTTPStatusTotals `json:"http_status"`
+	Series          []OverviewPoint  `json:"series"`
+	TopTalkers      []TopTalker      `json:"top_talkers"`
+	EntityCounts    EntityCounts     `json:"entity_counts"`
+}
+
+// DirectionTotals splits flow traffic by direction. A flow is ingress when an
+// external address reaches an internal one, egress for the reverse, and east
+// west when both ends are internal.
+type DirectionTotals struct {
+	IngressBytes  int64 `json:"ingress_bytes"`
+	EgressBytes   int64 `json:"egress_bytes"`
+	EastWestBytes int64 `json:"east_west_bytes"`
+	IngressFlows  int64 `json:"ingress_flows"`
+	EgressFlows   int64 `json:"egress_flows"`
+	EastWestFlows int64 `json:"east_west_flows"`
+}
+
+// HTTPStatusTotals counts HTTP responses by class.
+type HTTPStatusTotals struct {
+	S2xx          int64   `json:"s2xx"`
+	S3xx          int64   `json:"s3xx"`
+	S4xx          int64   `json:"s4xx"`
+	S5xx          int64   `json:"s5xx"`
+	AvgDurationMS float64 `json:"avg_duration_ms"`
+}
+
+// OverviewPoint is one time bucket of the overview series.
+type OverviewPoint struct {
+	Time         time.Time `json:"time"`
+	FlowBytes    int64     `json:"flow_bytes"`
+	IngressBytes int64     `json:"ingress_bytes"`
+	EgressBytes  int64     `json:"egress_bytes"`
+	HTTPRequests int64     `json:"http_requests"`
+	HTTPErrors   int64     `json:"http_errors"`
+}
+
+// TopTalker is an address that moved a lot of traffic, with the entity that
+// holds it when one is known.
+type TopTalker struct {
+	EntityID  string `json:"entity_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	IP        string `json:"ip"`
+	Direction string `json:"direction"`
+	Bytes     int64  `json:"bytes"`
+	Flows     int64  `json:"flows"`
+}
+
+// EntityCounts counts entities by the source that reported them and by kind.
+type EntityCounts struct {
+	BySource map[string]int `json:"by_source"`
+	ByKind   map[string]int `json:"by_kind"`
 }
 
 // DomainSummary aggregates HTTP traffic for one host name.

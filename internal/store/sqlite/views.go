@@ -1,12 +1,17 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/netip"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/TheDancingDeveloper-org/wayline/internal/model"
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
 )
 
@@ -110,6 +115,9 @@ func (s *Store) Overview(ctx context.Context, r plugin.TimeRange) (plugin.Overvi
 			return o, err
 		}
 	}
+	if err := s.overviewDetail(ctx, &o, r, res, from, to); err != nil {
+		return o, err
+	}
 	return o, nil
 }
 
@@ -202,4 +210,241 @@ func (s *Store) ListAnomalies(ctx context.Context, limit int) ([]plugin.Anomaly,
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// maxSeriesPoints bounds the overview series so a long range stays light.
+const maxSeriesPoints = 60
+
+// seriesStep picks the series bucket for a range: 1m up to 30m, 5m up to 2h,
+// 15m up to 12h, 1h up to 48h and 6h beyond, widened (in whole hours) when
+// that would still give more than maxSeriesPoints.
+func seriesStep(span time.Duration) time.Duration {
+	var step time.Duration
+	switch {
+	case span <= 30*time.Minute:
+		step = time.Minute
+	case span <= 2*time.Hour:
+		step = 5 * time.Minute
+	case span <= 12*time.Hour:
+		step = 15 * time.Minute
+	case span <= 48*time.Hour:
+		step = time.Hour
+	default:
+		step = 6 * time.Hour
+	}
+	if span/step > maxSeriesPoints {
+		step = ((span/maxSeriesPoints + time.Hour - 1) / time.Hour) * time.Hour
+	}
+	return step
+}
+
+// internalAddr reports whether ip is on our side of the edge: private,
+// loopback, link-local, unique-local or CGNAT (tailnet) space.
+func internalAddr(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() ||
+		cgnat.Contains(a)
+}
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// flowDirection classifies a flow by its endpoints, or "" when both are
+// external (transit traffic that is neither ours in nor out).
+func flowDirection(src, dst string) string {
+	si, di := internalAddr(src), internalAddr(dst)
+	switch {
+	case si && di:
+		return model.DirectionEastWest
+	case di:
+		return model.DirectionIngress
+	case si:
+		return model.DirectionEgress
+	}
+	return ""
+}
+
+type talkerAcc struct {
+	bytes, flows int64
+	byDir        map[string]int64
+}
+
+// overviewDetail fills the direction totals, HTTP status classes, series, top
+// talkers and entity counts of o from the rollups.
+func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r plugin.TimeRange, res string, from, to int64) error {
+	step := seriesStep(r.To.Sub(r.From))
+	stepSec := int64(step / time.Second)
+	first := from / stepSec * stepSec
+	n := int((to-first)/stepSec) + 1
+	if n < 1 {
+		n = 1
+	}
+	points := make([]plugin.OverviewPoint, n)
+	for i := range points {
+		points[i].Time = time.Unix(first+int64(i)*stepSec, 0).UTC()
+	}
+	at := func(bucket int64) *plugin.OverviewPoint {
+		i := int((bucket - first) / stepSec)
+		if i < 0 || i >= len(points) {
+			return nil
+		}
+		return &points[i]
+	}
+
+	rows, err := s.r.QueryContext(ctx, `SELECT bucket / ? * ?, src_ip, dst_ip, SUM(flows), SUM(bytes)
+		FROM flows_rollup_`+res+` WHERE bucket >= ? AND bucket < ? GROUP BY 1, src_ip, dst_ip`, stepSec, stepSec, from, to)
+	if err != nil {
+		return err
+	}
+	talkers := map[string]*talkerAcc{}
+	bump := func(ip, dir string, flows, bytes int64) {
+		t := talkers[ip]
+		if t == nil {
+			t = &talkerAcc{byDir: map[string]int64{}}
+			talkers[ip] = t
+		}
+		t.bytes += bytes
+		t.flows += flows
+		t.byDir[dir] += bytes
+	}
+	d := &o.DirectionTotals
+	for rows.Next() {
+		var bucket, flows, bytes int64
+		var src, dst string
+		if err := rows.Scan(&bucket, &src, &dst, &flows, &bytes); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		dir := flowDirection(src, dst)
+		p := at(bucket)
+		if p != nil {
+			p.FlowBytes += bytes
+		}
+		switch dir {
+		case model.DirectionIngress:
+			d.IngressBytes, d.IngressFlows = d.IngressBytes+bytes, d.IngressFlows+flows
+			if p != nil {
+				p.IngressBytes += bytes
+			}
+		case model.DirectionEgress:
+			d.EgressBytes, d.EgressFlows = d.EgressBytes+bytes, d.EgressFlows+flows
+			if p != nil {
+				p.EgressBytes += bytes
+			}
+		case model.DirectionEastWest:
+			d.EastWestBytes, d.EastWestFlows = d.EastWestBytes+bytes, d.EastWestFlows+flows
+		}
+		if dir != "" {
+			bump(src, dir, flows, bytes)
+			bump(dst, dir, flows, bytes)
+		}
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+
+	var dur int64
+	st := &o.HTTPStatus
+	rows, err = s.r.QueryContext(ctx, `SELECT bucket / ? * ?, SUM(requests), SUM(status_2xx), SUM(status_3xx), SUM(status_4xx),
+		SUM(status_5xx), SUM(duration_ms_sum) FROM http_rollup_`+res+` WHERE bucket >= ? AND bucket < ? GROUP BY 1`,
+		stepSec, stepSec, from, to)
+	if err != nil {
+		return err
+	}
+	var requests int64
+	for rows.Next() {
+		var bucket, req, s2, s3, s4, s5, sum int64
+		if err := rows.Scan(&bucket, &req, &s2, &s3, &s4, &s5, &sum); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		st.S2xx, st.S3xx, st.S4xx, st.S5xx = st.S2xx+s2, st.S3xx+s3, st.S4xx+s4, st.S5xx+s5
+		requests, dur = requests+req, dur+sum
+		if p := at(bucket); p != nil {
+			p.HTTPRequests += req
+			p.HTTPErrors += s5
+		}
+	}
+	err = rows.Err()
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	if requests > 0 {
+		st.AvgDurationMS = float64(dur) / float64(requests)
+	}
+	o.Series = points
+
+	o.EntityCounts = plugin.EntityCounts{BySource: map[string]int{}, ByKind: map[string]int{}}
+	names := map[string]plugin.Entity{}
+	erows, err := s.r.QueryContext(ctx, `SELECT id, kind, name, source FROM entities`)
+	if err != nil {
+		return err
+	}
+	for erows.Next() {
+		var e plugin.Entity
+		if err := erows.Scan(&e.ID, &e.Kind, &e.Name, &e.Source); err != nil {
+			_ = erows.Close()
+			return err
+		}
+		names[e.ID] = e
+		o.EntityCounts.BySource[e.Source]++
+		o.EntityCounts.ByKind[e.Kind]++
+	}
+	err = erows.Err()
+	_ = erows.Close()
+	if err != nil {
+		return err
+	}
+	o.TopTalkers, err = s.topTalkers(ctx, talkers, names)
+	return err
+}
+
+// topTalkers ranks addresses by bytes and names each through the current
+// address bindings. Only the addresses that make the cut are resolved.
+func (s *Store) topTalkers(ctx context.Context, acc map[string]*talkerAcc, ents map[string]plugin.Entity) ([]plugin.TopTalker, error) {
+	const limit = 8
+	ips := make([]string, 0, len(acc))
+	for ip := range acc {
+		ips = append(ips, ip)
+	}
+	slices.SortFunc(ips, func(a, b string) int {
+		return cmp.Or(cmp.Compare(acc[b].bytes, acc[a].bytes), strings.Compare(a, b))
+	})
+	ips = ips[:min(len(ips), limit)]
+	out := make([]plugin.TopTalker, 0, len(ips))
+	if len(ips) == 0 {
+		return out, nil
+	}
+	bound := map[string]plugin.AddressBinding{}
+	bs, err := s.ListCurrentBindings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range bs {
+		if cur, ok := bound[b.IP]; !ok || b.Priority > cur.Priority {
+			bound[b.IP] = b
+		}
+	}
+	for _, ip := range ips {
+		a := acc[ip]
+		t := plugin.TopTalker{IP: ip, Bytes: a.bytes, Flows: a.flows}
+		for _, dir := range []string{model.DirectionIngress, model.DirectionEgress, model.DirectionEastWest} {
+			if a.byDir[dir] > a.byDir[t.Direction] || t.Direction == "" {
+				t.Direction = dir
+			}
+		}
+		if b, ok := bound[ip]; ok {
+			t.EntityID = b.EntityID
+			t.Name = cmp.Or(ents[b.EntityID].Name, b.Hostname)
+			t.Kind = ents[b.EntityID].Kind
+		}
+		out = append(out, t)
+	}
+	return out, nil
 }

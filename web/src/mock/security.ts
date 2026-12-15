@@ -125,7 +125,7 @@ function createDecision(o: { target: string; action: "block" | "challenge"; ttlS
 function overview(): SecurityOverview {
   const now = Date.now();
   return {
-    active_decisions: state.decisions.filter((d) => d.status === "active" && Date.parse(d.expires_at) > now).length,
+    active_decisions: state.decisions.filter((d) => d.status === "active" && (!d.expires_at || Date.parse(d.expires_at) > now)).length,
     open_incidents: state.incidents.filter((i) => i.status === "open").length,
     pending_approvals: state.incidents.filter((i) => i.status === "open" && state.rules.find((r) => r.id === i.rule_id)?.mode === "approve").length,
     enforcers_total: state.enforcers.length,
@@ -203,7 +203,7 @@ export function mockSecurity(method: string, path: string, q: Record<string, unk
       const st = str(q.status);
       const now = Date.now();
       // An active decision past its expiry reads as expired, as the server's sweep does.
-      for (const d of state.decisions) if (d.status === "active" && Date.parse(d.expires_at) <= now) d.status = "expired";
+      for (const d of state.decisions) if (d.status === "active" && d.expires_at && Date.parse(d.expires_at) <= now) d.status = "expired";
       return ok({ decisions: state.decisions.filter((d) => !st || d.status === st) });
     }
     case "POST decisions": {

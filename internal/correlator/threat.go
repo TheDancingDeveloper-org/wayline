@@ -117,6 +117,15 @@ func (n *MapNode) addresses() []netip.Addr {
 // node's addresses or its id) and, failing that, on nodes whose labels carry
 // a generic threat annotation. A decision wins over a label, and the
 // strongest action wins among decisions.
+// outlasts reports whether a stays in force longer than b; a permanent
+// decision outlasts any timed one.
+func outlasts(a, b plugin.SecurityDecision) bool {
+	if a.Permanent() {
+		return !b.Permanent()
+	}
+	return !b.Permanent() && a.ExpiresAt.After(b.ExpiresAt)
+}
+
 func attachThreats(nodes map[string]*MapNode, decisions []plugin.SecurityDecision) {
 	type parsed struct {
 		d  plugin.SecurityDecision
@@ -149,14 +158,18 @@ func attachThreats(nodes map[string]*MapNode, decisions []plugin.SecurityDecisio
 				continue
 			}
 			if best == nil || actionRank(pd.d.Action) > actionRank(best.Action) ||
-				(actionRank(pd.d.Action) == actionRank(best.Action) && pd.d.ExpiresAt.After(best.ExpiresAt)) {
+				(actionRank(pd.d.Action) == actionRank(best.Action) && outlasts(pd.d, *best)) {
 				best = &pd.d
 			}
 		}
 		if best != nil {
-			exp := best.ExpiresAt
+			var exp *time.Time // nil for a permanent decision
+			if !best.Permanent() {
+				t := best.ExpiresAt
+				exp = &t
+			}
 			n.Threat = &MapThreat{Status: decisionStatus(best.Action), Category: best.Category, Source: best.Source,
-				Action: best.Action, ExpiresAt: &exp, Simulated: best.Simulated, URL: safeURL(best.ExternalURL)}
+				Action: best.Action, ExpiresAt: exp, Simulated: best.Simulated, URL: safeURL(best.ExternalURL)}
 			continue
 		}
 		if t := threatFromLabels(n.Labels); t != nil {

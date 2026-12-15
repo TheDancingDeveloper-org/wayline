@@ -371,7 +371,10 @@ export interface SecurityDecision {
   simulated: boolean;
   status: DecisionStatus;
   created_at: string;
-  expires_at: string;
+  /** Absent for a permanent decision, which only a revoke or allowlist lifts. */
+  expires_at?: string;
+  domains?: string[];
+  hosts?: string[];
   revoked_at?: string;
   external_url?: string;
   receipts: EnforcementReceipt[];
@@ -405,6 +408,7 @@ export interface SecurityOverview {
   enforcers_healthy: number;
   breaker_tripped: string[];
   allowlist_count: number;
+  auto_unblock?: boolean;
 }
 
 /** Body of POST /security/decisions. */
