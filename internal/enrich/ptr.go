@@ -257,10 +257,15 @@ func cleanHostname(n string) (string, bool) {
 		}
 		for i := 0; i < len(label); i++ {
 			c := label[i]
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			if !isDNSLabelChar(c) {
 				return "", false
 			}
 		}
 	}
 	return n, true
+}
+
+// isDNSLabelChar reports whether c is allowed in a cleaned hostname label.
+func isDNSLabelChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_'
 }
