@@ -1,0 +1,256 @@
+// In-memory stand-in for /api/v1/security/* in mock mode. It mirrors the
+// server's rules closely enough that every operator action works in
+// `pnpm dev:mock` and in tests: incident actions, manual blocks (with the
+// safety gate's 409 refusals), revokes, rule edits and the allowlist.
+import type {
+  AllowlistEntry,
+  BlockRequest,
+  EnforcerStatus,
+  SecurityDecision,
+  SecurityIncident,
+  SecurityOverview,
+  SecurityRule,
+} from "../types";
+import {
+  securityAllowlist,
+  securityDecisions,
+  securityEnforcers,
+  securityIncidents,
+  securityRules,
+} from "./fixtures";
+
+export interface MockResult {
+  status: number;
+  body: unknown;
+}
+
+interface State {
+  rules: SecurityRule[];
+  incidents: SecurityIncident[];
+  decisions: SecurityDecision[];
+  allowlist: AllowlistEntry[];
+  enforcers: EnforcerStatus[];
+  seq: number;
+}
+
+const fresh = (): State => ({
+  rules: structuredClone(securityRules),
+  incidents: structuredClone(securityIncidents),
+  decisions: structuredClone(securityDecisions),
+  allowlist: structuredClone(securityAllowlist),
+  enforcers: structuredClone(securityEnforcers),
+  seq: 100,
+});
+
+let state = fresh();
+
+/** Tests: back to the fixtures. `enforcers` overrides the registered set. */
+export function resetSecurityMock(o: { enforcers?: EnforcerStatus[] } = {}): void {
+  state = fresh();
+  if (o.enforcers) state.enforcers = structuredClone(o.enforcers);
+}
+
+const ok = (body: unknown, status = 200): MockResult => ({ status, body });
+const err = (status: number, error: string, extra: object = {}): MockResult => ({ status, body: { error, ...extra } });
+const refuse = (code: string, reason: string): MockResult => err(409, reason, { code, refused: true });
+
+function v4(ip: string): number | undefined {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return undefined;
+  const o = m.slice(1).map(Number);
+  if (o.some((x) => x > 255)) return undefined;
+  return ((o[0]! << 24) | (o[1]! << 16) | (o[2]! << 8) | o[3]!) >>> 0;
+}
+
+/** Canonical target and scope, or undefined when it is not an IPv4 address or CIDR. */
+function parseTarget(raw: string): { target: string; scope: "ip" | "cidr"; lo: number; hi: number } | undefined {
+  const [addr, bitsRaw] = raw.trim().split("/");
+  const a = v4(addr ?? "");
+  if (a === undefined) return undefined;
+  const bits = bitsRaw === undefined ? 32 : Number(bitsRaw);
+  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return undefined;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  const lo = (a & mask) >>> 0;
+  const hi = (lo | (~mask >>> 0)) >>> 0;
+  const dotted = (n: number) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join(".");
+  return bits === 32 ? { target: dotted(lo), scope: "ip", lo, hi } : { target: `${dotted(lo)}/${bits}`, scope: "cidr", lo, hi };
+}
+
+const overlaps = (a: { lo: number; hi: number }, b: { lo: number; hi: number }) => a.lo <= b.hi && b.lo <= a.hi;
+
+/** The safety gate: refuses targets that must never be blocked. */
+function gate(raw: string): MockResult | undefined {
+  const t = parseTarget(raw);
+  if (!t) return err(400, "target is not a valid IP or CIDR");
+  if (t.lo === 0 && t.hi === 0) return err(400, "the unspecified address cannot be blocked");
+  const reserved = ["127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4"].map((c) => parseTarget(c)!);
+  if (reserved.some((r) => overlaps(t, r))) return refuse("reserved_range", `${t.target} is a reserved range and cannot be blocked`);
+  const estate = parseTarget("192.0.2.0/24")!;
+  if (overlaps(t, estate)) return refuse("estate_address", `${t.target} is an address of this estate and cannot be blocked`);
+  for (const e of state.allowlist) {
+    const p = parseTarget(e.cidr);
+    if (p && overlaps(t, p)) {
+      return refuse(e.source === "config" ? "protected_range" : "allowlisted", `${t.target} overlaps the allowlist entry ${e.cidr}`);
+    }
+  }
+  return undefined;
+}
+
+const nextId = (p: string) => `${p}-${++state.seq}`;
+const nowIso = () => new Date().toISOString();
+
+function receipts(decisionId: string, simulated: boolean) {
+  return state.enforcers.map((e) => ({
+    id: nextId("rc"),
+    decision_id: decisionId,
+    enforcer: e.name,
+    status: simulated || e.mode === "dry_run" ? ("dry_run" as const) : ("applied" as const),
+    updated_at: nowIso(),
+  }));
+}
+
+function createDecision(o: { target: string; action: "block" | "challenge"; ttlSec: number; source: string; reason?: string; category?: string; ruleId?: string; incidentId?: string }): SecurityDecision {
+  const t = parseTarget(o.target)!;
+  const id = nextId("dec");
+  const d: SecurityDecision = {
+    id, target: t.target, scope: t.scope, action: o.action, source: o.source, rule_id: o.ruleId, incident_id: o.incidentId,
+    reason: o.reason, category: o.category, simulated: false, status: "active",
+    created_at: nowIso(), expires_at: new Date(Date.now() + o.ttlSec * 1000).toISOString(), receipts: [],
+  };
+  d.receipts = receipts(id, false);
+  state.decisions.unshift(d);
+  return d;
+}
+
+function overview(): SecurityOverview {
+  const now = Date.now();
+  return {
+    active_decisions: state.decisions.filter((d) => d.status === "active" && Date.parse(d.expires_at) > now).length,
+    open_incidents: state.incidents.filter((i) => i.status === "open").length,
+    pending_approvals: state.incidents.filter((i) => i.status === "open" && state.rules.find((r) => r.id === i.rule_id)?.mode === "approve").length,
+    enforcers_total: state.enforcers.length,
+    enforcers_healthy: state.enforcers.filter((e) => e.healthy).length,
+    breaker_tripped: [],
+    allowlist_count: state.allowlist.length,
+  };
+}
+
+function incidentAction(id: string, action: string): MockResult {
+  const inc = state.incidents.find((i) => i.id === id);
+  if (!inc) return err(404, "not found");
+  switch (action) {
+    case "approve": {
+      if (inc.status !== "open") return err(409, `incident is ${inc.status}, not open`);
+      const refused = gate(inc.target);
+      if (refused) return refused;
+      const rule = state.rules.find((r) => r.id === inc.rule_id);
+      const act = rule?.action ?? "block";
+      let d = state.decisions.find((x) => x.status === "active" && x.target === inc.target && x.action === act);
+      d ??= createDecision({ target: inc.target, action: act, ttlSec: rule?.ttl_sec ?? 3600, source: "operator", reason: inc.summary, category: inc.category, ruleId: inc.rule_id, incidentId: inc.id });
+      inc.status = "approved";
+      inc.decision_id = d.id;
+      return ok({ incident: inc, decision: d });
+    }
+    case "dismiss":
+      if (inc.status !== "open") return err(409, `incident is ${inc.status}, not open`);
+      inc.status = "dismissed";
+      return ok({ incident: inc });
+    case "allowlist": {
+      const r = addAllowlist(inc.target, `allowlisted from incident ${inc.id}`);
+      if (r.status >= 300) return r;
+      inc.status = "allowlisted";
+      return ok({ incident: inc });
+    }
+  }
+  return err(400, "action must be approve, dismiss or allowlist");
+}
+
+function addAllowlist(cidr: string, comment: string): MockResult {
+  const t = parseTarget(cidr);
+  if (!t) return err(400, "cidr is not a valid IP or CIDR");
+  if (state.allowlist.some((e) => e.cidr === t.target)) return err(409, "already on the allowlist");
+  const e: AllowlistEntry = { id: nextId("al"), cidr: t.target, comment: comment || undefined, source: "operator", created_at: nowIso() };
+  state.allowlist.push(e);
+  // Allowlisting an address revokes the active blocks that overlap it.
+  for (const d of state.decisions) {
+    const p = parseTarget(d.target);
+    if (d.status === "active" && p && overlaps(p, t)) {
+      d.status = "revoked";
+      d.revoked_at = nowIso();
+      for (const r of d.receipts) if (r.status === "applied") r.status = "revoked";
+    }
+  }
+  return ok(e, 201);
+}
+
+/** Routes one security request. `path` is relative to /api/v1 (`security/...`). */
+export function mockSecurity(method: string, path: string, q: Record<string, unknown>, body: unknown): MockResult {
+  const parts = path.split("/").slice(1); // after "security"
+  const [res, id, sub] = parts;
+  const b = (body ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const route = `${method} ${res}${id ? "/:id" : ""}${sub ? `/${sub}` : ""}`;
+  switch (route) {
+    case "GET overview":
+      return ok(overview());
+    case "GET incidents": {
+      const st = str(q.status);
+      return ok({ incidents: state.incidents.filter((i) => !st || i.status === st) });
+    }
+    case "POST incidents/:id/action":
+      return incidentAction(id!, str(b.action));
+    case "GET decisions": {
+      const st = str(q.status);
+      const now = Date.now();
+      // An active decision past its expiry reads as expired, as the server's sweep does.
+      for (const d of state.decisions) if (d.status === "active" && Date.parse(d.expires_at) <= now) d.status = "expired";
+      return ok({ decisions: state.decisions.filter((d) => !st || d.status === st) });
+    }
+    case "POST decisions": {
+      const req = b as unknown as BlockRequest;
+      const ttl = req.ttl_sec ?? 0;
+      if (ttl < 0 || ttl > 30 * 86400) return err(400, "ttl_sec must be between 0 and 30 days (0 uses the default)");
+      const refused = gate(str(req.target));
+      if (refused) return refused;
+      const action = req.action === "challenge" ? "challenge" : "block";
+      return ok(createDecision({ target: req.target, action, ttlSec: ttl || 3600, source: "operator", reason: req.reason, category: req.category }), 201);
+    }
+    case "DELETE decisions/:id": {
+      const d = state.decisions.find((x) => x.id === id);
+      if (!d) return err(404, "not found");
+      if (d.status === "active") {
+        d.status = "revoked";
+        d.revoked_at = nowIso();
+        for (const r of d.receipts) if (r.status === "applied") r.status = "revoked";
+      }
+      return ok(d);
+    }
+    case "GET rules":
+      return ok({ rules: state.rules, detector_enabled: true });
+    case "PATCH rules/:id": {
+      const r = state.rules.find((x) => x.id === id);
+      if (!r) return err(404, "not found");
+      if (typeof b.mode === "string") {
+        if (!["observe", "approve", "enforce"].includes(b.mode)) return err(400, "mode must be observe, approve or enforce");
+        r.mode = b.mode as SecurityRule["mode"];
+      }
+      if (typeof b.enabled === "boolean") r.enabled = b.enabled;
+      r.updated_at = nowIso();
+      return ok(r);
+    }
+    case "GET allowlist":
+      return ok({ allowlist: state.allowlist });
+    case "POST allowlist":
+      return addAllowlist(str(b.cidr), str(b.comment));
+    case "DELETE allowlist/:id": {
+      const i = state.allowlist.findIndex((e) => e.id === id);
+      if (i < 0) return err(404, "not found");
+      if (state.allowlist[i]!.source === "config") return err(409, "built-in entries cannot be removed");
+      state.allowlist.splice(i, 1);
+      return ok({ deleted: true });
+    }
+    case "GET enforcers":
+      return ok({ enforcers: state.enforcers });
+  }
+  return err(404, `mock: unknown endpoint ${method} ${path}`);
+}

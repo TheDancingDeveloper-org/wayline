@@ -25,9 +25,9 @@ const TIER_ICON: Record<MapTier, typeof Cloud> = {
 
 export type NodeStatus = "error" | "active" | "idle";
 
-/** Red on 5xx or a non-compliant VPN, green when carrying traffic, muted otherwise. */
+/** Red on 5xx, a threat verdict or a non-compliant VPN, green when carrying traffic, muted otherwise. */
 export function nodeStatus(n: MapNode): NodeStatus {
-  if (n.metrics.errors_5xx > 0 || n.vpn?.compliance === "non_compliant") return "error";
+  if (n.threat || n.metrics.errors_5xx > 0 || n.vpn?.compliance === "non_compliant") return "error";
   return n.active ? "active" : "idle";
 }
 
@@ -68,6 +68,7 @@ function NodeCard({ data, selected }: NodeProps<MapFlowNode>) {
       data-node-id={n.id}
       data-tier={n.tier}
       data-status={status}
+      data-threat={n.threat ? "true" : undefined}
       data-dimmed={dimmed ? "true" : "false"}
       style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}
       className={`flex flex-col gap-1.5 overflow-hidden rounded-xl border bg-[rgb(var(--ch-surface))] px-3 py-2 text-[rgb(var(--ch-fg))] shadow-sm transition-[opacity,border-color] duration-150 ${ring} ${dimmed ? "opacity-25" : "opacity-100"}`}
@@ -105,6 +106,12 @@ function NodeCard({ data, selected }: NodeProps<MapFlowNode>) {
         {n.metrics.bytes > 0 && <Chip>{bytes(n.metrics.bytes)}</Chip>}
         {hm && (hm.cpu_percent > 0 || hm.mem_total_bytes > 0) && <Chip title="CPU">{hm.cpu_percent.toFixed(0)}% CPU</Chip>}
         {hm?.netdata_detected && <Chip tone="success">Netdata</Chip>}
+        {n.threat && (
+          <Chip tone="danger" title={`Threat: ${n.threat.status}${n.threat.source ? ` · ${n.threat.source}` : ""}`}>
+            <ShieldAlert size={10} aria-hidden />
+            <span data-testid="threat-badge">{n.threat.action ?? n.threat.status}</span>
+          </Chip>
+        )}
         {n.vpn && (
           <Chip tone={n.vpn.compliance === "non_compliant" ? "danger" : "success"} title={`VPN ${n.vpn.gateway} · tunnel ${n.vpn.tunnel_status ?? "unknown"}`}>
             {n.vpn.compliance === "non_compliant" ? <ShieldAlert size={10} aria-hidden /> : <ShieldCheck size={10} aria-hidden />}

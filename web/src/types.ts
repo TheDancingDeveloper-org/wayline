@@ -83,6 +83,8 @@ export interface MapNode {
   metrics: MapMetrics;
   host_metrics?: MapHostMetrics;
   vpn?: MapVPN;
+  /** Threat verdict from an active security decision or generic annotations (internal/correlator/threat.go). */
+  threat?: MapThreat;
   active: boolean;
 }
 
@@ -291,3 +293,128 @@ export interface ServerConfig {
 }
 
 export type RangeKey = "15m" | "1h" | "24h" | "7d";
+
+// ---- Security (pkg/plugin/security.go, internal/api/security.go) ----
+
+export type RuleMode = "observe" | "approve" | "enforce";
+export type DecisionAction = "block" | "challenge" | "watch";
+export type IncidentStatus = "open" | "approved" | "enforced" | "dismissed" | "allowlisted";
+export type DecisionStatus = "active" | "expired" | "revoked";
+export type ReceiptStatus = "applied" | "dry_run" | "failed" | "revoked";
+export type Severity = "low" | "medium" | "high" | "critical";
+
+/** Threat verdict on a map node. `source` is whatever the decision names; never a fixed vendor. */
+export interface MapThreat {
+  status: string;
+  category?: string;
+  source?: string;
+  action?: string;
+  expires_at?: string;
+  simulated?: boolean;
+  url?: string;
+}
+
+export interface SecurityRule {
+  id: string;
+  name: string;
+  description?: string;
+  category: string;
+  enabled: boolean;
+  mode: RuleMode;
+  window_sec: number;
+  threshold: number;
+  min_domains?: number;
+  action: "block" | "challenge";
+  ttl_sec: number;
+  updated_at: string;
+}
+
+export interface SecurityIncident {
+  id: string;
+  rule_id: string;
+  category: string;
+  severity: Severity;
+  source: string;
+  target: string;
+  status: IncidentStatus;
+  summary: string;
+  note?: string;
+  domains: string[];
+  sample_paths: string[];
+  hit_count: number;
+  first_seen: string;
+  last_seen: string;
+  decision_id?: string;
+  external_url?: string;
+}
+
+export interface EnforcementReceipt {
+  id: string;
+  decision_id: string;
+  enforcer: string;
+  status: ReceiptStatus;
+  external_id?: string;
+  error?: string;
+  updated_at: string;
+}
+
+export interface SecurityDecision {
+  id: string;
+  target: string;
+  scope: "ip" | "cidr";
+  action: DecisionAction;
+  source: string;
+  rule_id?: string;
+  incident_id?: string;
+  reason?: string;
+  category?: string;
+  simulated: boolean;
+  status: DecisionStatus;
+  created_at: string;
+  expires_at: string;
+  revoked_at?: string;
+  external_url?: string;
+  receipts: EnforcementReceipt[];
+}
+
+export interface AllowlistEntry {
+  id: string;
+  cidr: string;
+  comment?: string;
+  /** "operator" entries can be removed; "config" entries are protected. */
+  source: string;
+  created_at: string;
+}
+
+export interface EnforcerStatus {
+  name: string;
+  healthy: boolean;
+  mode: "enforce" | "dry_run";
+  scopes: string[];
+  actions: string[];
+  active_count: number;
+  last_error?: string;
+  last_checked?: string;
+}
+
+export interface SecurityOverview {
+  active_decisions: number;
+  open_incidents: number;
+  pending_approvals: number;
+  enforcers_total: number;
+  enforcers_healthy: number;
+  breaker_tripped: string[];
+  allowlist_count: number;
+}
+
+/** Body of POST /security/decisions. */
+export interface BlockRequest {
+  target: string;
+  action: "block" | "challenge";
+  ttl_sec?: number;
+  reason?: string;
+  category?: string;
+}
+
+/** Actions POST /security/incidents/{id}/action accepts. */
+export type IncidentActionName = "approve" | "dismiss" | "allowlist";

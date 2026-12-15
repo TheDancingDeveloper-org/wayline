@@ -1,0 +1,307 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App, NAV } from "../App";
+import { api, ApiError } from "../api";
+import { safeHttpUrl } from "../components/EntityAnnotations";
+import { decisionFor, targetCovers, ttlLeft } from "../components/Threat";
+import { resetSecurityMock } from "../mock/security";
+import { Security } from "../pages/Security";
+
+const at = (ui: React.ReactElement, path = "/security") => render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>);
+const tab = async (name: string) => {
+  await userEvent.click(await screen.findByRole("tab", { name }));
+};
+const rowFor = (testId: string, text: string) => screen.getAllByTestId(testId).find((r) => r.textContent?.includes(text))!;
+
+beforeEach(() => {
+  vi.stubEnv("MODE", "mock");
+  resetSecurityMock();
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("shell", () => {
+  it("adds a Security nav item with a route", async () => {
+    expect(NAV.flatMap((g) => g.items).some((i) => i.href === "/security" && i.label === "Security")).toBe(true);
+    at(<App />, "/security");
+    expect(await screen.findByRole("heading", { level: 1, name: "Security" })).toBeInTheDocument();
+  });
+
+  it("renders inside a PageContainer scroll wrapper", async () => {
+    const { container } = at(<Security />);
+    await screen.findByRole("heading", { level: 1 });
+    expect(container.querySelector(".app-scroll")).not.toBeNull();
+  });
+});
+
+describe("posture", () => {
+  it("shows the four KPI cards from the overview", async () => {
+    at(<Security />);
+    expect(await screen.findByText("Active decisions")).toBeInTheDocument();
+    expect(screen.getByText("Open incidents")).toBeInTheDocument();
+    expect(screen.getByText("Pending approvals")).toBeInTheDocument();
+    expect(screen.getByText("Healthy enforcers")).toBeInTheDocument();
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(screen.queryByTestId("observe-banner")).toBeNull();
+  });
+
+  it("explains observe-only mode, without broken buttons, when no enforcer is registered", async () => {
+    resetSecurityMock({ enforcers: [] });
+    at(<Security />);
+    const banner = await screen.findByTestId("observe-banner");
+    expect(banner).toHaveTextContent("No enforcer plugins registered");
+    expect(banner).toHaveTextContent("observe mode");
+    // Operators can still record decisions and act on incidents.
+    expect((await screen.findAllByRole("button", { name: /Block .* for 1h/ })).length).toBeGreaterThan(0);
+    await tab("Rules & Enforcers");
+    expect(await screen.findByText("No enforcers registered")).toBeInTheDocument();
+    expect(screen.getByText(/optional external plugins/)).toBeInTheDocument();
+  });
+
+  it("warns when a circuit breaker has tripped", async () => {
+    const real = api.security.overview;
+    vi.spyOn(api.security, "overview").mockImplementation(async () => ({ ...(await real()), breaker_tripped: ["auth-burst"] }));
+    at(<Security />);
+    expect(await screen.findByTestId("breaker-banner")).toHaveTextContent("auth-burst");
+    await tab("Rules & Enforcers");
+    expect(within(rowFor("rule-row", "Auth failure burst")).getByText("breaker tripped")).toBeInTheDocument();
+  });
+});
+
+describe("incidents", () => {
+  it("lists open incidents with target, domains, paths and source", async () => {
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
+    expect(row).toHaveTextContent("app.example.test");
+    expect(row).toHaveTextContent("blog.example.test");
+    expect(row).toHaveTextContent("/.env");
+    expect(row).toHaveTextContent("wayline-detector");
+    expect(row).toHaveTextContent("scanner");
+    expect(screen.getAllByTestId("incident-row")).toHaveLength(2); // open only
+  });
+
+  it("filters by status and search", async () => {
+    at(<Security />);
+    await screen.findAllByTestId("incident-row");
+    await userEvent.click(screen.getByRole("button", { name: "all" }));
+    expect(screen.getAllByTestId("incident-row")).toHaveLength(4);
+    await userEvent.click(screen.getByRole("button", { name: "dismissed" }));
+    expect(screen.getAllByTestId("incident-row")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "all" }));
+    await userEvent.type(screen.getByLabelText("Search incidents"), "blog");
+    expect(screen.getAllByTestId("incident-row").every((r) => r.textContent?.includes("blog.example.test"))).toBe(true);
+    await userEvent.clear(screen.getByLabelText("Search incidents"));
+    await userEvent.type(screen.getByLabelText("Search incidents"), "zzz-nothing");
+    expect(await screen.findByText("No incidents")).toBeInTheDocument();
+  });
+
+  it("blocks for a chosen time: records the decision and approves the incident", async () => {
+    at(<Security />);
+    await userEvent.click(await screen.findByRole("button", { name: "Block 198.51.100.23 for 4h" }));
+    await waitFor(() => expect(screen.getAllByTestId("incident-row")).toHaveLength(1));
+    const { decisions } = await api.security.decisions({ status: "active" });
+    const d = decisions.find((x) => x.target === "198.51.100.23")!;
+    expect(d).toBeDefined();
+    const ttl = Date.parse(d.expires_at) - Date.parse(d.created_at);
+    expect(Math.round(ttl / 3_600_000)).toBe(4);
+    const { incidents } = await api.security.incidents({ status: "approved" });
+    expect(incidents.map((i) => i.target)).toContain("198.51.100.23");
+  });
+
+  it("dismisses and allowlists incidents", async () => {
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "203.0.113.200"));
+    await userEvent.click(within(row).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.getAllByTestId("incident-row")).toHaveLength(1));
+    const second = screen.getByTestId("incident-row");
+    await userEvent.click(within(second).getByRole("button", { name: "Allowlist" }));
+    expect(await screen.findByText("No open incidents")).toBeInTheDocument();
+    const { allowlist } = await api.security.allowlist();
+    expect(allowlist.map((e) => e.cidr)).toContain("198.51.100.23");
+    const { incidents } = await api.security.incidents();
+    expect(incidents.find((i) => i.id === "inc-1")?.status).toBe("allowlisted");
+    expect(incidents.find((i) => i.id === "inc-2")?.status).toBe("dismissed");
+  });
+
+  it("opens an inspect drawer with evidence and a flows link", async () => {
+    at(<Security />);
+    await userEvent.click(await screen.findByRole("button", { name: "Inspect incident 198.51.100.23" }));
+    const drawer = await screen.findByTestId("incident-drawer");
+    expect(within(drawer).getByText("/wp-login.php")).toBeInTheDocument();
+    expect(within(drawer).getByText("/.git/config")).toBeInTheDocument();
+    expect(within(drawer).getByRole("link", { name: "app.example.test" })).toHaveAttribute("href", "/domains?host=app.example.test");
+    expect(within(drawer).getByRole("link", { name: /View flows for 198.51.100.23/ })).toHaveAttribute("href", "/flows?ip=198.51.100.23");
+    expect(within(drawer).getByRole("button", { name: "Block 198.51.100.23 for 24h" })).toBeInTheDocument();
+  });
+});
+
+describe("decisions", () => {
+  const open = async () => {
+    at(<Security />);
+    await tab("Active Decisions");
+    await screen.findAllByTestId("decision-row");
+  };
+
+  it("lists the unified blocklist with sources, countdown and receipt pills", async () => {
+    await open();
+    expect(screen.getAllByTestId("decision-row")).toHaveLength(3); // active only
+    const manual = rowFor("decision-row", "203.0.113.150");
+    expect(manual).toHaveTextContent("operator");
+    expect(manual).toHaveTextContent(/\d+m left/);
+    expect(within(manual).getByTestId("receipt-pill")).toHaveTextContent("edge-waf: applied");
+    const feed = rowFor("decision-row", "198.51.100.8");
+    expect(feed).toHaveTextContent("intel-feed");
+    expect(within(feed).getByTestId("receipt-pill")).toHaveTextContent("edge-waf: failed");
+    const sim = rowFor("decision-row", "203.0.113.48/28");
+    expect(sim).toHaveTextContent("simulated");
+    expect(within(sim).getByTestId("receipt-pill")).toHaveTextContent("edge-waf: dry_run");
+  });
+
+  it("toggles to all decisions including expired ones", async () => {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(screen.getAllByTestId("decision-row")).toHaveLength(4);
+    expect(rowFor("decision-row", "203.0.113.9")).toHaveTextContent("expired");
+  });
+
+  it("only links external URLs that are http(s)", async () => {
+    await open();
+    expect(within(rowFor("decision-row", "198.51.100.8")).getByRole("link", { name: /Details/ })).toHaveAttribute("href", "https://intel.example.test/ip/198.51.100.8");
+    expect(safeHttpUrl("javascript:alert(1)")).toBeUndefined();
+    expect(safeHttpUrl("data:text/html,x")).toBeUndefined();
+    expect(safeHttpUrl("https://ok.example.test/a")).toBe("https://ok.example.test/a");
+  });
+
+  it("revokes a decision", async () => {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Revoke 203.0.113.150" }));
+    await waitFor(() => expect(screen.getAllByTestId("decision-row")).toHaveLength(2));
+    const { decisions } = await api.security.decisions({ status: "revoked" });
+    expect(decisions.map((d) => d.target)).toEqual(["203.0.113.150"]);
+    expect(decisions[0]!.receipts[0]!.status).toBe("revoked");
+  });
+
+  it("blocks a manual IP through the dialog", async () => {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Block IP \/ CIDR/ }));
+    await userEvent.type(await screen.findByLabelText("Target IP or CIDR"), "203.0.113.64/26");
+    await userEvent.type(screen.getByLabelText("Reason"), "abuse report");
+    await userEvent.click(screen.getByRole("button", { name: "Create decision" }));
+    await waitFor(() => expect(rowFor("decision-row", "203.0.113.64/26")).toBeDefined());
+    expect(rowFor("decision-row", "203.0.113.64/26")).toHaveTextContent("abuse report");
+    await waitFor(() => expect(screen.queryByLabelText("Target IP or CIDR")).toBeNull());
+  });
+
+  it.each([
+    ["10.1.2.3", /allowlist entry 10\.0\.0\.0\/8/],
+    ["198.51.100.7", /allowlist entry 198\.51\.100\.7/],
+    ["127.0.0.1", /reserved range/],
+    ["192.0.2.21", /address of this estate/],
+  ])("shows the safety gate's 409 refusal for %s and keeps the dialog open", async (target, msg) => {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Block IP \/ CIDR/ }));
+    await userEvent.type(await screen.findByLabelText("Target IP or CIDR"), target);
+    await userEvent.click(screen.getByRole("button", { name: "Create decision" }));
+    expect(await screen.findByTestId("block-error")).toHaveTextContent(msg);
+    expect(screen.getByLabelText("Target IP or CIDR")).toBeInTheDocument();
+  });
+
+  it("surfaces a malformed target as an error too", async () => {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: /Block IP \/ CIDR/ }));
+    await userEvent.type(await screen.findByLabelText("Target IP or CIDR"), "not-an-ip");
+    await userEvent.click(screen.getByRole("button", { name: "Create decision" }));
+    expect(await screen.findByTestId("block-error")).toHaveTextContent("not a valid IP or CIDR");
+  });
+});
+
+describe("rules & enforcers", () => {
+  it("switches a rule's mode and toggles it", async () => {
+    at(<Security />);
+    await tab("Rules & Enforcers");
+    const select = await screen.findByLabelText("Mode for Auth failure burst");
+    expect(select).toHaveValue("observe");
+    await userEvent.selectOptions(select, "enforce");
+    await waitFor(() => expect(screen.getByLabelText("Mode for Auth failure burst")).toHaveValue("enforce"));
+    const sw = screen.getByLabelText("Enable 5xx storm");
+    expect(sw).not.toBeChecked();
+    await userEvent.click(sw);
+    await waitFor(() => expect(screen.getByLabelText("Enable 5xx storm")).toBeChecked());
+    const { rules } = await api.security.rules();
+    expect(rules.find((r) => r.id === "auth-burst")?.mode).toBe("enforce");
+    expect(rules.find((r) => r.id === "error-storm")?.enabled).toBe(true);
+  });
+
+  it("lists registered enforcers", async () => {
+    at(<Security />);
+    await tab("Rules & Enforcers");
+    const row = await screen.findByTestId("enforcer-row");
+    expect(row).toHaveTextContent("edge-waf");
+    expect(row).toHaveTextContent("healthy");
+    expect(row).toHaveTextContent("ip, cidr");
+    expect(row).toHaveTextContent("block, challenge");
+  });
+});
+
+describe("allowlist", () => {
+  it("protects built-in ranges and lets operators add and remove entries", async () => {
+    at(<Security />);
+    await tab("Allowlist");
+    const builtin = await waitFor(() => rowFor("allowlist-row", "10.0.0.0/8"));
+    expect(builtin).toHaveTextContent("protected");
+    expect(within(builtin).queryByRole("button")).toBeNull();
+    const mine = rowFor("allowlist-row", "198.51.100.7");
+    expect(within(mine).getByRole("button", { name: "Remove 198.51.100.7" })).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText("Allowlist IP or CIDR"), "203.0.113.0/24");
+    await userEvent.type(screen.getByLabelText("Allowlist comment"), "partner egress");
+    await userEvent.click(screen.getByRole("button", { name: "Add to allowlist" }));
+    await waitFor(() => expect(rowFor("allowlist-row", "203.0.113.0/24")).toHaveTextContent("partner egress"));
+
+    await userEvent.click(screen.getByRole("button", { name: "Remove 203.0.113.0/24" }));
+    await waitFor(() => expect(screen.queryByText("203.0.113.0/24")).toBeNull());
+  });
+
+  it("revokes overlapping active blocks when an address is allowlisted", async () => {
+    await api.security.addAllowlist("203.0.113.150", "oops");
+    const { decisions } = await api.security.decisions({ status: "active" });
+    expect(decisions.map((d) => d.target)).not.toContain("203.0.113.150");
+  });
+});
+
+describe("api mock", () => {
+  it("reports safety refusals as ApiError 409", async () => {
+    await expect(api.security.createDecision({ target: "10.0.0.5", action: "block" })).rejects.toMatchObject({ status: 409 });
+    await expect(api.security.deleteAllowlist("al-1")).rejects.toBeInstanceOf(ApiError);
+    await expect(api.security.revokeDecision("nope")).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("helpers", () => {
+  it("formats the time left", () => {
+    const now = Date.parse("2026-01-01T00:00:00Z");
+    expect(ttlLeft("2025-12-31T23:00:00Z", now)).toBe("expired");
+    expect(ttlLeft("2026-01-01T00:42:10Z", now)).toBe("42m left");
+    expect(ttlLeft("2026-01-01T03:05:00Z", now)).toBe("3h 05m left");
+    expect(ttlLeft("2026-01-03T05:00:00Z", now)).toBe("2d 5h left");
+  });
+
+  it("matches an address to the strongest active decision", () => {
+    expect(targetCovers("203.0.113.48/28", "203.0.113.50")).toBe(true);
+    expect(targetCovers("203.0.113.48/28", "203.0.113.99")).toBe(false);
+    const mk = (target: string, action: "block" | "challenge" | "watch", status = "active") =>
+      ({ id: target + action, target, action, status, receipts: [] }) as never;
+    const ds = [mk("1.2.3.0/24", "challenge"), mk("1.2.3.4", "block"), mk("1.2.3.5", "block", "revoked")];
+    expect(decisionFor(ds, "1.2.3.4")?.action).toBe("block");
+    expect(decisionFor(ds, "1.2.3.5")?.action).toBe("challenge");
+    expect(decisionFor(ds, "9.9.9.9")).toBeUndefined();
+  });
+
+  it("never hardcodes a vendor name in the UI", () => {
+    // The sources shown come from the data; the fixtures use generic names.
+    expect(JSON.stringify(NAV).toLowerCase()).not.toMatch(/crowdsec|fail2ban/);
+  });
+});

@@ -3,7 +3,7 @@ import {
   DashboardMetricCard,
   DashboardPanel,
 } from "@braedonsaunders/appkit-dashboard/primitives";
-import { Activity, AlertTriangle, ArrowDownUp, Globe, Radio, Server } from "lucide-react";
+import { Activity, AlertTriangle, ArrowDownUp, Globe, Radio, Server, Shield } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
@@ -17,13 +17,15 @@ export function Overview() {
   const [range, setRange] = useState<RangeKey>("1h");
   const state = useLoad(
     async () => {
-      const [overview, domains, anomalies, plugins] = await Promise.all([
+      const [overview, domains, anomalies, plugins, security] = await Promise.all([
         api.overview(range),
         api.domains(range),
         api.anomalies(),
         api.plugins(),
+        // Security is optional: an older server or a store without it just hides the panel.
+        api.security.overview().catch(() => undefined),
       ]);
-      return { overview, domains: domains.domains, anomalies: anomalies.anomalies, plugins };
+      return { overview, domains: domains.domains, anomalies: anomalies.anomalies, plugins, security };
     },
     [range],
     15_000,
@@ -38,7 +40,7 @@ export function Overview() {
         actions={<RangeSelect value={range} onChange={setRange} />}
       />
       <Async state={state}>
-        {({ overview: o, domains, anomalies, plugins }) => {
+        {({ overview: o, domains, anomalies, plugins, security }) => {
           const agents = plugins.agents;
           const withNetdata = agents.filter((a) => a.netdata_detected).length;
           const top = [...domains].sort((a, b) => b.requests - a.requests).slice(0, 5);
@@ -125,6 +127,30 @@ export function Overview() {
                     </ul>
                   )}
                 </DashboardPanel>
+                {security && (
+                  <DashboardPanel title="Security posture" icon={<Shield size={16} />}>
+                    <dl className="grid grid-cols-3 gap-2 text-sm" aria-label="Security posture">
+                      <div>
+                        <dt className="text-xs text-muted-foreground">Active blocks</dt>
+                        <dd className="text-lg font-semibold tabular-nums">{num(security.active_decisions)}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-muted-foreground">Open incidents</dt>
+                        <dd className="text-lg font-semibold tabular-nums">{num(security.open_incidents)}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-muted-foreground">Enforcers healthy</dt>
+                        <dd className="text-lg font-semibold tabular-nums">
+                          {security.enforcers_total === 0 ? "none" : `${num(security.enforcers_healthy)}/${num(security.enforcers_total)}`}
+                        </dd>
+                      </div>
+                    </dl>
+                    {security.enforcers_total === 0 && <p className="mt-2 text-xs text-muted-foreground">Observe-only: no enforcer plugins registered.</p>}
+                    <Link className="mt-3 inline-block text-sm text-[rgb(var(--ch-primary))] hover:underline" to="/security">
+                      Open Security
+                    </Link>
+                  </DashboardPanel>
+                )}
               </div>
             </>
           );

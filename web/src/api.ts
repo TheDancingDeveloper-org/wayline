@@ -1,6 +1,15 @@
 import { mockFetch } from "./mock/fixtures";
+import { mockSecurity } from "./mock/security";
 import type {
+  AllowlistEntry,
   Anomaly,
+  BlockRequest,
+  EnforcerStatus,
+  IncidentActionName,
+  SecurityDecision,
+  SecurityIncident,
+  SecurityOverview,
+  SecurityRule,
   DedupFlow,
   DomainSummary,
   EntitiesResponse,
@@ -59,24 +68,41 @@ function qs(q: Query): string {
   return s ? `?${s}` : "";
 }
 
-async function get<T>(path: string, q: Query = {}): Promise<T> {
-  if (isMock()) return mockFetch<T>(path, q);
+async function fail(res: Response): Promise<never> {
+  let msg = res.statusText;
+  try {
+    msg = ((await res.json()) as { error?: string }).error ?? msg;
+  } catch {
+    /* not JSON */
+  }
+  throw new ApiError(res.status, msg);
+}
+
+async function request<T>(method: string, path: string, q: Query = {}, body?: unknown): Promise<T> {
+  if (isMock()) {
+    if (path.startsWith("security/")) {
+      const r = mockSecurity(method, path, q, body);
+      if (r.status >= 400) throw new ApiError(r.status, (r.body as { error?: string }).error ?? "error");
+      return structuredClone(r.body) as T;
+    }
+    if (method !== "GET") throw new ApiError(404, `mock: unknown endpoint ${method} ${path}`);
+    return mockFetch<T>(path, q);
+  }
   const headers: Record<string, string> = { Accept: "application/json" };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`/api/v1/${path}${qs(q)}`, { headers });
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(`/api/v1/${path}${qs(q)}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   if (res.status === 401) throw new AuthRequiredError();
-  if (!res.ok) {
-    let msg = res.statusText;
-    try {
-      msg = ((await res.json()) as { error?: string }).error ?? msg;
-    } catch {
-      /* not JSON */
-    }
-    throw new ApiError(res.status, msg);
-  }
+  if (!res.ok) return fail(res);
   return (await res.json()) as T;
 }
+
+const get = <T>(path: string, q: Query = {}): Promise<T> => request<T>("GET", path, q);
 
 export const rangeParam = (r: RangeKey): string => (r === "7d" ? "168h" : r);
 
@@ -96,6 +122,23 @@ export const api = {
   plugins: () => get<PluginsResponse>("plugins"),
   anomalies: () => get<{ anomalies: Anomaly[] }>("anomalies", { limit: 100 }),
   config: () => get<ServerConfig>("config"),
+  security: {
+    overview: () => get<SecurityOverview>("security/overview"),
+    incidents: (o: { status?: string } = {}) => get<{ incidents: SecurityIncident[] }>("security/incidents", { status: o.status, limit: 500 }),
+    incidentAction: (id: string, o: { action: IncidentActionName }) =>
+      request<{ incident: SecurityIncident; decision?: SecurityDecision }>("POST", `security/incidents/${encodeURIComponent(id)}/action`, {}, o),
+    decisions: (o: { status?: string; target?: string } = {}) =>
+      get<{ decisions: SecurityDecision[] }>("security/decisions", { status: o.status, target: o.target, limit: 500 }),
+    createDecision: (b: BlockRequest) => request<SecurityDecision>("POST", "security/decisions", {}, b),
+    revokeDecision: (id: string) => request<SecurityDecision>("DELETE", `security/decisions/${encodeURIComponent(id)}`),
+    rules: () => get<{ rules: SecurityRule[]; detector_enabled: boolean }>("security/rules"),
+    updateRule: (id: string, patch: { enabled?: boolean; mode?: string }) =>
+      request<SecurityRule>("PATCH", `security/rules/${encodeURIComponent(id)}`, {}, patch),
+    allowlist: () => get<{ allowlist: AllowlistEntry[] }>("security/allowlist"),
+    addAllowlist: (cidr: string, comment: string) => request<AllowlistEntry>("POST", "security/allowlist", {}, { cidr, comment }),
+    deleteAllowlist: (id: string) => request<{ deleted: boolean }>("DELETE", `security/allowlist/${encodeURIComponent(id)}`),
+    enforcers: () => get<{ enforcers: EnforcerStatus[] }>("security/enforcers"),
+  },
 };
 
 export function isDedup(flows: FlowEvent[] | DedupFlow[]): flows is DedupFlow[] {

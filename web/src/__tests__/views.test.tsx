@@ -11,6 +11,8 @@ import { HostCard, Hosts, safeHttpUrl } from "../pages/Hosts";
 import { Overview } from "../pages/Overview";
 import { Plugins } from "../pages/Plugins";
 import { entities as topo } from "../mock/fixtures";
+import { resetSecurityMock } from "../mock/security";
+import { Security } from "../pages/Security";
 
 function at(ui: React.ReactElement, path = "/") {
   return render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>);
@@ -18,6 +20,7 @@ function at(ui: React.ReactElement, path = "/") {
 
 beforeEach(() => {
   vi.stubEnv("MODE", "mock");
+  resetSecurityMock();
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -27,6 +30,7 @@ afterEach(() => {
 describe("shell", () => {
   it("groups navigation as Observe / Traffic / Estate / System and renders the active view", async () => {
     expect(NAV.map((g) => g.label)).toEqual(["Observe", "Traffic", "Estate", "System"]);
+    expect(NAV[0]!.items.map((i) => i.href)).toContain("/security");
     at(<App />, "/flows");
     expect((await screen.findAllByText("Flows")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("Domains & Ingress").length).toBeGreaterThan(0);
@@ -42,6 +46,7 @@ describe("page scrolling", () => {
     ["Flows", <Flows key="f" />],
     ["Hosts", <Hosts key="h" />],
     ["Plugins", <Plugins key="p" />],
+    ["Security", <Security key="s" />],
   ];
   it.each(pages)("%s renders inside a PageContainer scroll wrapper", async (_name, ui) => {
     const { container } = at(ui);
@@ -252,5 +257,76 @@ describe("401 handling (real API client)", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "internal error" }), { status: 500 })));
     at(<Hosts />);
     expect(await screen.findByRole("alert")).toHaveTextContent("internal error");
+  });
+});
+
+describe("security overlays", () => {
+  it("Overview shows a security posture panel linking to /security", async () => {
+    at(<Overview />);
+    const panel = await screen.findByLabelText("Security posture");
+    expect(panel).toHaveTextContent("Active blocks");
+    expect(panel).toHaveTextContent("Open incidents");
+    expect(panel).toHaveTextContent("1/1");
+    expect(screen.getByRole("link", { name: "Open Security" })).toHaveAttribute("href", "/security");
+  });
+
+  it("Overview notes observe-only when no enforcer is registered", async () => {
+    resetSecurityMock({ enforcers: [] });
+    at(<Overview />);
+    expect(await screen.findByText(/Observe-only/)).toBeInTheDocument();
+  });
+
+  it("Overview still renders when the security API is unavailable", async () => {
+    const { api } = await import("../api");
+    vi.spyOn(api.security, "overview").mockRejectedValue(new Error("503"));
+    at(<Overview />);
+    expect(await screen.findByText("Top domains")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Security posture")).toBeNull();
+  });
+
+  it("Flows badges flagged addresses and filters to flagged only", async () => {
+    at(<Flows />);
+    await screen.findAllByTestId("flow-row");
+    const rows = await waitFor(() => {
+      const r = screen.getAllByTestId("flow-row").filter((x) => within(x).queryByTestId("threat-badge"));
+      expect(r.length).toBeGreaterThan(0);
+      return r;
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("203.0.113.50");
+    expect(rows[0]).toHaveTextContent("challenge");
+    const btn = screen.getByRole("button", { name: "Flagged only" });
+    await userEvent.click(btn);
+    expect(btn).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(screen.getAllByTestId("flow-row")).toHaveLength(1));
+  });
+
+  it("Flows degrades gracefully without the security API", async () => {
+    const { api } = await import("../api");
+    vi.spyOn(api.security, "decisions").mockRejectedValue(new Error("503"));
+    at(<Flows />);
+    expect((await screen.findAllByTestId("flow-row")).length).toBe(5);
+    expect(screen.queryByTestId("threat-badge")).toBeNull();
+  });
+
+  it("Flows takes an initial IP search from the URL", async () => {
+    at(<Flows />, "/flows?ip=198.51.100.23");
+    await waitFor(() => expect(screen.getAllByTestId("flow-row")).toHaveLength(1));
+    expect(screen.getByLabelText("Search IP or observer")).toHaveValue("198.51.100.23");
+  });
+
+  it("Domains badges flagged domains and filters to flagged only", async () => {
+    at(<Domains />);
+    const rows = await screen.findAllByTestId("domain-row");
+    const flagged = await waitFor(() => {
+      const f = screen.getAllByTestId("domain-row").filter((r) => within(r).queryByTestId("threat-badge"));
+      expect(f.length).toBeGreaterThan(0);
+      return f;
+    });
+    expect(flagged.map((r) => r.textContent)).toEqual(expect.arrayContaining([expect.stringContaining("app.example.test")]));
+    expect(flagged.length).toBeLessThan(rows.length);
+    await userEvent.click(screen.getByRole("button", { name: "Flagged only" }));
+    await waitFor(() => expect(screen.getAllByTestId("domain-row")).toHaveLength(flagged.length));
+    expect(screen.queryByText("old.example.test")).toBeNull();
   });
 });
