@@ -89,7 +89,7 @@ func (f *fixture) do(method, path, token, body string, hdr ...string) *httptest.
 }
 
 var readRoutes = []string{"/api/v1/overview", "/api/v1/entities", "/api/v1/domains", "/api/v1/flows",
-	"/api/v1/hosts", "/api/v1/http", "/api/v1/plugins", "/api/v1/anomalies", "/api/v1/config", "/api/v1/unknown"}
+	"/api/v1/hosts", "/api/v1/http", "/api/v1/traces", "/api/v1/plugins", "/api/v1/anomalies", "/api/v1/config", "/api/v1/unknown"}
 
 var ingestRoutes = map[string]string{
 	"/api/v1/ingest/entities": `{"entities":[{"id":"e1","kind":"host","name":"one"}]}`,

@@ -65,11 +65,19 @@ func run(args []string, stdout io.Writer, log *slog.Logger) error {
 }
 
 func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
+	conns, err := buildConnectors(cfg, log)
+	if err != nil {
+		return err
+	}
 	store, err := sqlite.Open(ctx, cfg.Storage.Path)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = store.Close() }()
+	// Connectors write to the store, so they stop (and are waited for)
+	// before it closes: this defer runs before the one above.
+	stopConnectors := runConnectors(ctx, conns, store, log)
+	defer stopConnectors()
 
 	if !cfg.Auth.OperatorToken.IsSet() && !cfg.Auth.TrustedProxy.Enabled {
 		log.Warn("no operator authentication configured; the read API will refuse every request")
