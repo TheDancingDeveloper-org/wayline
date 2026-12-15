@@ -351,6 +351,10 @@ CREATE TABLE IF NOT EXISTS external_security_rules (
 	PRIMARY KEY (source, id)
 );
 `,
+	// 6: lets the current-binding window reads walk one (entity, ip) at a time.
+	`
+CREATE INDEX IF NOT EXISTS address_bindings_entity_ip ON address_bindings (entity_id, ip, last_seen DESC);
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

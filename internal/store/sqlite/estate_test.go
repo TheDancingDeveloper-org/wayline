@@ -2,8 +2,10 @@ package sqlite
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -158,5 +160,96 @@ func TestQueryFlowsDirection(t *testing.T) {
 	ob, _ := s.QueryFlows(ctx, plugin.FlowQuery{TimeRange: tr, Observer: "agent", Direction: "egress"})
 	if len(ob) != 1 {
 		t.Fatalf("observer filter = %+v", ob)
+	}
+}
+
+// TestEstateLargeBindingHistory pins WI-5633: with thousands of bindings the
+// estate load, Overview and a direction-filtered flow query stay fast, the
+// latest binding of an (entity, ip) pair decides ownership, and the top
+// talker's targets and ports come from the bounded per-talker read.
+func TestEstateLargeBindingHistory(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	seedEstate(t, s)
+	const n = 3000
+	ents := make([]plugin.Entity, 0, n)
+	binds := make([]plugin.AddressBinding, 0, n+4)
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("host:%d", i)
+		ents = append(ents, plugin.Entity{ID: id, Kind: "host", Name: id, Source: "agent"})
+		binds = append(binds, plugin.AddressBinding{EntityID: id, IP: fmt.Sprintf("10.9.%d.%d", i/250, i%250+1), Source: "agent",
+			FirstSeen: base.Add(-time.Hour), LastSeen: base})
+	}
+	// Moved from an external source to an estate source, and the reverse.
+	movedIn, movedOut := "198.51.100.200", "198.51.100.201"
+	ents = append(ents, plugin.Entity{ID: "host:mover", Kind: "host", Name: "mover", Source: "agent"})
+	binds = append(binds,
+		plugin.AddressBinding{EntityID: "host:mover", IP: movedIn, Source: "intel", FirstSeen: base.Add(-3 * time.Hour), LastSeen: base.Add(-2 * time.Hour)},
+		plugin.AddressBinding{EntityID: "host:mover", IP: movedIn, Source: "agent", FirstSeen: base.Add(-time.Hour), LastSeen: base},
+		plugin.AddressBinding{EntityID: "host:mover", IP: movedOut, Source: "agent", FirstSeen: base.Add(-3 * time.Hour), LastSeen: base.Add(-2 * time.Hour)},
+		plugin.AddressBinding{EntityID: "host:mover", IP: movedOut, Source: "intel", FirstSeen: base.Add(-time.Hour), LastSeen: base},
+	)
+	if err := s.UpsertEntities(ctx, ents); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertBindings(ctx, binds); err != nil {
+		t.Fatal(err)
+	}
+	at := base.Add(-20 * time.Minute)
+	if err := s.WriteFlows(ctx, []plugin.FlowEvent{
+		{Time: at, Observer: "fw", SrcIP: wanIP, DstIP: extIP, DstPort: 563, Protocol: "tcp", Bytes: 4000, Packets: 4},
+		{Time: at, Observer: "fw", SrcIP: extIP, DstIP: wanIP, DstPort: 50000, Protocol: "tcp", Bytes: 9000, Packets: 9},
+		{Time: at, Observer: "fw", SrcIP: movedIn, DstIP: extIP, DstPort: 443, Protocol: "tcp", Bytes: 300, Packets: 1},
+		{Time: at, Observer: "fw", SrcIP: movedOut, DstIP: extIP, DstPort: 443, Protocol: "tcp", Bytes: 200, Packets: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tr := plugin.TimeRange{From: base.Add(-time.Hour), To: base}
+
+	start := time.Now()
+	e, err := s.loadEstate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := s.Overview(ctx, tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.QueryFlows(ctx, plugin.FlowQuery{TimeRange: tr, Direction: "egress", Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if el := time.Since(start); el > 5*time.Second { // generous: -race slows it ~10x
+		t.Errorf("estate load, Overview and egress query took %v", el)
+	}
+
+	if !e.ours(movedIn) || e.ours(movedOut) {
+		t.Fatalf("latest binding must decide: movedIn=%v movedOut=%v", e.ours(movedIn), e.ours(movedOut))
+	}
+	if !e.ours("10.9.3.4") || !e.ours(wanIP) {
+		t.Fatal("seeded estate addresses missing")
+	}
+	var srcs []string
+	for _, f := range got {
+		srcs = append(srcs, f.SrcIP)
+	}
+	slices.Sort(srcs)
+	if want := []string{wanIP, movedIn}; !slices.Equal(srcs, want) {
+		t.Fatalf("egress sources = %v, want %v", srcs, want)
+	}
+	if d := o.DirectionTotals; d.EgressBytes != 4300 || d.IngressBytes != 9000 {
+		t.Fatalf("totals = %+v", d)
+	}
+	var ext *plugin.TopTalker
+	for i := range o.TopTalkers {
+		if o.TopTalkers[i].IP == extIP {
+			ext = &o.TopTalkers[i]
+		}
+	}
+	if ext == nil || len(ext.Targets) == 0 || ext.Targets[0].IP != wanIP || ext.Targets[0].Bytes != 13000 {
+		t.Fatalf("top talker targets = %+v", o.TopTalkers)
+	}
+	if len(ext.TopPorts) == 0 || ext.TopPorts[0].Port != "tcp/563" || ext.TopPorts[0].Bytes != 13000 {
+		t.Fatalf("top talker ports = %+v", ext.TopPorts)
 	}
 }

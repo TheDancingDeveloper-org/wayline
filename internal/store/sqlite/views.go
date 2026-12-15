@@ -272,9 +272,14 @@ type estate struct {
 // the configured networks.
 func (s *Store) loadEstate(ctx context.Context) (*estate, error) {
 	e := &estate{addrs: map[string]bool{}, nets: s.estateNets}
-	rows, err := s.r.QueryContext(ctx, `SELECT b.ip, b.source, en.kind, en.source FROM address_bindings b
+	rows, err := s.r.QueryContext(ctx, `SELECT b.ip, b.source, en.kind, en.source
+		FROM (
+			SELECT entity_id, ip, source,
+				ROW_NUMBER() OVER (PARTITION BY entity_id, ip ORDER BY last_seen DESC, priority DESC, id DESC) AS rn
+			FROM address_bindings
+		) b
 		JOIN entities en ON en.id = b.entity_id
-		WHERE b.last_seen = (SELECT MAX(last_seen) FROM address_bindings WHERE entity_id = b.entity_id AND ip = b.ip)`)
+		WHERE b.rn = 1`)
 	if err != nil {
 		return nil, err
 	}
@@ -372,13 +377,12 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 	if err != nil {
 		return err
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT bucket / ? * ?, src_ip, dst_ip, dst_port, protocol, SUM(flows), SUM(bytes)
-		FROM flows_rollup_`+res+` WHERE bucket >= ? AND bucket < ? GROUP BY 1, src_ip, dst_ip, dst_port, protocol`, stepSec, stepSec, from, to)
+	rows, err := s.r.QueryContext(ctx, `SELECT bucket / ? * ?, src_ip, dst_ip, SUM(flows), SUM(bytes)
+		FROM flows_rollup_`+res+` WHERE bucket >= ? AND bucket < ? GROUP BY 1, src_ip, dst_ip`, stepSec, stepSec, from, to)
 	if err != nil {
 		return err
 	}
 	talkers := map[string]*talkerAcc{}
-	shapes := map[flowKey]*flowAcc{}
 	bump := func(ip, dir string, flows, bytes int64) {
 		t := talkers[ip]
 		if t == nil {
@@ -392,9 +396,8 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 	d := &o.DirectionTotals
 	for rows.Next() {
 		var bucket, flows, bytes int64
-		var port int
-		var src, dst, proto string
-		if err := rows.Scan(&bucket, &src, &dst, &port, &proto, &flows, &bytes); err != nil {
+		var src, dst string
+		if err := rows.Scan(&bucket, &src, &dst, &flows, &bytes); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -420,14 +423,6 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 		if dir != "" {
 			bump(src, dir, flows, bytes)
 			bump(dst, dir, flows, bytes)
-			k := flowKey{src, dst, proto, port}
-			sh := shapes[k]
-			if sh == nil {
-				sh = &flowAcc{}
-				shapes[k] = sh
-			}
-			sh.bytes += bytes
-			sh.flows += flows
 		}
 	}
 	err = rows.Err()
@@ -489,13 +484,13 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 	if err != nil {
 		return err
 	}
-	o.TopTalkers, err = s.topTalkers(ctx, talkers, shapes, names, est)
+	o.TopTalkers, err = s.topTalkers(ctx, talkers, res, from, to, names, est)
 	return err
 }
 
 // topTalkers ranks addresses by bytes and names each through the current
 // address bindings. Only the addresses that make the cut are resolved.
-func (s *Store) topTalkers(ctx context.Context, acc map[string]*talkerAcc, shapes map[flowKey]*flowAcc, ents map[string]plugin.Entity, est *estate) ([]plugin.TopTalker, error) {
+func (s *Store) topTalkers(ctx context.Context, acc map[string]*talkerAcc, res string, from, to int64, ents map[string]plugin.Entity, est *estate) ([]plugin.TopTalker, error) {
 	const limit = 8
 	ips := make([]string, 0, len(acc))
 	for ip := range acc {
@@ -508,6 +503,10 @@ func (s *Store) topTalkers(ctx context.Context, acc map[string]*talkerAcc, shape
 	out := make([]plugin.TopTalker, 0, len(ips))
 	if len(ips) == 0 {
 		return out, nil
+	}
+	shapes, err := s.talkerShapes(ctx, ips, res, from, to)
+	if err != nil {
+		return nil, err
 	}
 	bound := map[string]plugin.AddressBinding{}
 	bs, err := s.ListCurrentBindings(ctx)
@@ -542,6 +541,37 @@ func (s *Store) topTalkers(ctx context.Context, acc map[string]*talkerAcc, shape
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+// talkerShapes reads the flow shapes (peer pair, protocol, port) that involve
+// ips, which are only the few top talkers, so the read stays small however
+// many addresses the rollup holds.
+func (s *Store) talkerShapes(ctx context.Context, ips []string, res string, from, to int64) (map[flowKey]*flowAcc, error) {
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ips)), ",")
+	args := make([]any, 0, 2+2*len(ips))
+	args = append(args, from, to)
+	for range 2 {
+		for _, ip := range ips {
+			args = append(args, ip)
+		}
+	}
+	rows, err := s.r.QueryContext(ctx, `SELECT src_ip, dst_ip, dst_port, protocol, SUM(flows), SUM(bytes)
+		FROM flows_rollup_`+res+` WHERE bucket >= ? AND bucket < ? AND (src_ip IN (`+marks+`) OR dst_ip IN (`+marks+`))
+		GROUP BY src_ip, dst_ip, dst_port, protocol`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	shapes := map[flowKey]*flowAcc{}
+	for rows.Next() {
+		var k flowKey
+		var flows, bytes int64
+		if err := rows.Scan(&k.src, &k.dst, &k.port, &k.proto, &flows, &bytes); err != nil {
+			return nil, err
+		}
+		shapes[k] = &flowAcc{bytes: bytes, flows: flows}
+	}
+	return shapes, rows.Err()
 }
 
 // talkerDetail finds the estate addresses ip talked to and the services it
