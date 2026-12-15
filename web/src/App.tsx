@@ -7,7 +7,7 @@ import {
   type SidebarNavGroup,
   type UiLinkComponent,
 } from "@braedonsaunders/appkit-ui";
-import { Activity, Globe, LayoutDashboard, Plug, Server } from "lucide-react";
+import { Activity, Globe, LayoutDashboard, Network, Plug, Server } from "lucide-react";
 import { Link, Route, Routes, useLocation } from "react-router-dom";
 import { isMock } from "./api";
 import { Domains } from "./pages/Domains";
@@ -15,9 +15,16 @@ import { Flows } from "./pages/Flows";
 import { Hosts } from "./pages/Hosts";
 import { Overview } from "./pages/Overview";
 import { Plugins } from "./pages/Plugins";
+import { TrafficMap } from "./pages/TrafficMap";
 
 export const NAV: SidebarNavGroup[] = [
-  { label: "Observe", items: [{ href: "/", label: "Overview", icon: <LayoutDashboard size={16} />, exact: true }] },
+  {
+    label: "Observe",
+    items: [
+      { href: "/", label: "Overview", icon: <LayoutDashboard size={16} />, exact: true },
+      { href: "/map", label: "Traffic Map", icon: <Network size={16} /> },
+    ],
+  },
   {
     label: "Traffic",
     items: [
@@ -51,6 +58,7 @@ export function App() {
           <Routes>
             <Route path="/" element={<Overview />} />
             <Route path="/domains" element={<Domains />} />
+            <Route path="/map" element={<TrafficMap />} />
             <Route path="/flows" element={<Flows />} />
             <Route path="/hosts" element={<Hosts />} />
             <Route path="/plugins" element={<Plugins />} />
