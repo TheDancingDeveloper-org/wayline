@@ -1,6 +1,6 @@
 # Contrib plugins
 
-Seven standalone Wayline plugins built only on `pkg/pluginsdk`. None of them
+Eight standalone Wayline plugins built only on `pkg/pluginsdk`. None of them
 changes Wayline core, and none carries a hostname, address or secret: every
 endpoint and token comes from the environment. Each is its own `main` package:
 
@@ -261,3 +261,9 @@ LISTEN=127.0.0.1:9106 PLUGIN_BEARER_TOKEN_ENV=CLOUDFLARE_HOOK_TOKEN ./bin/cloudf
 It refuses private, loopback, CGNAT/Tailscale, link-local and multicast
 targets, and CIDRs wider than /24 (IPv4) or /48 (IPv6), before it calls
 Cloudflare. All settings are in [`cloudflare-waf/README.md`](cloudflare-waf/README.md).
+
+## falco-rules: Falco rulesets without a Falco daemon
+
+Loads the `falcosecurity/rules` YAML, lists its rules on the Security page and
+evaluates the network-observable ones against Wayline's flows. See
+[falco-rules/README.md](falco-rules/README.md).

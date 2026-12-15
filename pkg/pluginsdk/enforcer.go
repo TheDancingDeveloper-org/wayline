@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strconv"
 
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
 )
@@ -158,4 +160,62 @@ func (c *Client) PushRules(ctx context.Context, rules []plugin.ExternalSecurityR
 	}
 	err := c.post(ctx, "/api/"+APIVersion+"/plugins/rules", map[string]any{"rules": rules}, http.StatusOK, &out)
 	return out.Accepted, err
+}
+
+// PushIncidents sends detection incidents (POST /api/v1/ingest/incidents) and
+// returns how many the server accepted. The server stamps the plugin's
+// identity as the source and merges repeats of one rule and target, so a
+// plugin may report the same finding on every poll. Incidents are observed
+// only; Wayline never blocks on one by itself. Batches over 500 are split.
+func (c *Client) PushIncidents(ctx context.Context, incidents []plugin.SecurityIncident) (int, error) {
+	const batch = 500
+	total := 0
+	for len(incidents) > 0 {
+		n := min(batch, len(incidents))
+		got, err := c.ingest(ctx, "incidents", map[string]any{"incidents": incidents[:n]})
+		total += got
+		if err != nil {
+			return total, err
+		}
+		incidents = incidents[n:]
+	}
+	return total, nil
+}
+
+// ListFlows reads flow events (GET /api/v1/flows). since is a Go duration
+// such as "5m" (empty keeps the server default) and limit caps the rows
+// (0 keeps the server default). The plugin token needs read access, which
+// every plugin token has for flows and entities.
+func (c *Client) ListFlows(ctx context.Context, since string, limit int) ([]plugin.FlowEvent, error) {
+	q := url.Values{}
+	if since != "" {
+		q.Set("since", since)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	path := "/api/" + APIVersion + "/flows"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var out struct {
+		Flows []plugin.FlowEvent `json:"flows"`
+	}
+	if err := c.get(ctx, path, &out); err != nil {
+		return nil, err
+	}
+	return out.Flows, nil
+}
+
+// ListEntities reads the topology (GET /api/v1/entities): entities and the
+// current address bindings that map flow addresses to them.
+func (c *Client) ListEntities(ctx context.Context) ([]plugin.Entity, []plugin.AddressBinding, error) {
+	var out struct {
+		Entities []plugin.Entity         `json:"entities"`
+		Bindings []plugin.AddressBinding `json:"bindings"`
+	}
+	if err := c.get(ctx, "/api/"+APIVersion+"/entities", &out); err != nil {
+		return nil, nil, err
+	}
+	return out.Entities, out.Bindings, nil
 }

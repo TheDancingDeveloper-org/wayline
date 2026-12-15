@@ -614,3 +614,98 @@ func TestPluginRulesCapAndPatchGuard(t *testing.T) {
 		t.Fatalf("unknown rule: %d", r.Code)
 	}
 }
+
+func TestPluginReadsFlowsAndEntities(t *testing.T) {
+	f := newSecFixture(t, false)
+	for _, p := range []string{"/api/v1/flows", "/api/v1/entities"} {
+		if r := f.do("GET", p, f.plugin, ""); r.Code != 200 {
+			t.Errorf("GET %s with plugin token: %d", p, r.Code)
+		}
+		if r := f.do("GET", p, operatorToken, ""); r.Code != 200 {
+			t.Errorf("GET %s with operator token: %d", p, r.Code)
+		}
+		if r := f.do("GET", p, f.agent, ""); r.Code != 403 {
+			t.Errorf("GET %s with agent token: %d; want 403", p, r.Code)
+		}
+		for _, tok := range []string{"", "nope", "wl_plug_forged"} {
+			if r := f.do("GET", p, tok, ""); r.Code != 401 {
+				t.Errorf("GET %s with %q: %d; want 401", p, tok, r.Code)
+			}
+		}
+	}
+	// Other read routes stay operator-only.
+	if r := f.do("GET", "/api/v1/overview", f.plugin, ""); r.Code != 403 {
+		t.Errorf("overview with plugin token: %d; want 403", r.Code)
+	}
+}
+
+func TestIngestIncidentsFromPlugin(t *testing.T) {
+	f := newSecFixture(t, true)
+	body := `{"incidents":[{"rule_id":"net:metadata","category":"network-rule","severity":"High","target":"169.254.169.254","summary":"container reached metadata","hosts":["pod-a"],"source":"intel-feed","status":"dismissed","decision_id":"x"}]}`
+	r := f.do("POST", "/api/v1/ingest/incidents", f.plugin, body)
+	if r.Code != 202 || !strings.Contains(r.Body.String(), `"accepted":1`) || !strings.Contains(r.Body.String(), `"created":1`) {
+		t.Fatalf("ingest = %d %s", r.Code, r.Body.String())
+	}
+	// A repeat inside the cooldown merges instead of creating.
+	r = f.do("POST", "/api/v1/ingest/incidents", f.plugin, body)
+	if r.Code != 202 || !strings.Contains(r.Body.String(), `"created":0`) {
+		t.Fatalf("repeat = %d %s", r.Code, r.Body.String())
+	}
+	var list struct {
+		Incidents []plugin.SecurityIncident `json:"incidents"`
+	}
+	jsonOf(t, f.do("GET", "/api/v1/security/incidents", operatorToken, ""), &list)
+	if len(list.Incidents) != 1 {
+		t.Fatalf("incidents = %+v", list.Incidents)
+	}
+	if i := list.Incidents[0]; i.Source != "intel-feed" || i.Severity != "high" || i.Status != plugin.IncidentOpen || i.DecisionID != "" {
+		t.Errorf("incident = %+v", i)
+	}
+	if len(f.enf.enforce) != 0 {
+		t.Fatal("ingested incident was enforced")
+	}
+	long := strings.Repeat("x", 2000)
+	for name, bad := range map[string]string{
+		"spoofed source": `{"incidents":[{"rule_id":"r","severity":"low","target":"8.8.8.8","summary":"s","source":"operator"}]}`,
+		"no rule":        `{"incidents":[{"severity":"low","target":"8.8.8.8","summary":"s"}]}`,
+		"bad target":     `{"incidents":[{"rule_id":"r","severity":"low","target":"junk","summary":"s"}]}`,
+		"bad severity":   `{"incidents":[{"rule_id":"r","severity":"urgent","target":"8.8.8.8","summary":"s"}]}`,
+		"no summary":     `{"incidents":[{"rule_id":"r","severity":"low","target":"8.8.8.8","summary":" "}]}`,
+		"long summary":   `{"incidents":[{"rule_id":"r","severity":"low","target":"8.8.8.8","summary":"` + long + `"}]}`,
+		"long category":  `{"incidents":[{"rule_id":"r","severity":"low","target":"8.8.8.8","summary":"s","category":"` + long + `"}]}`,
+		"long host":      `{"incidents":[{"rule_id":"r","severity":"low","target":"8.8.8.8","summary":"s","hosts":["` + long + `"]}]}`,
+		"unknown field":  `{"incidents":[{"rule_id":"r","evil":1}]}`,
+	} {
+		if r := f.do("POST", "/api/v1/ingest/incidents", f.plugin, bad); r.Code != 400 {
+			t.Errorf("%s: %d %s", name, r.Code, r.Body.String())
+		}
+	}
+	for _, name := range []string{"Operator", "wayline", "wayline-detector", "config"} {
+		reserved, _, _ := f.store.CreateToken(context.Background(), plugin.TokenPlugin, name)
+		if r := f.do("POST", "/api/v1/ingest/incidents", reserved, `{"incidents":[]}`); r.Code != 403 {
+			t.Errorf("reserved token %q: %d", name, r.Code)
+		}
+	}
+	for _, tok := range []string{f.agent, operatorToken} {
+		if r := f.do("POST", "/api/v1/ingest/incidents", tok, `{"incidents":[]}`); r.Code != 403 {
+			t.Errorf("non-plugin token: %d; want 403", r.Code)
+		}
+	}
+	for _, tok := range []string{"", "nope", "wl_plug_forged"} {
+		if r := f.do("POST", "/api/v1/ingest/incidents", tok, `{"incidents":[]}`); r.Code != 401 {
+			t.Errorf("token %q: %d; want 401", tok, r.Code)
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(`{"incidents":[`)
+	for i := 0; i < 501; i++ {
+		if i > 0 {
+			sb.WriteString(",")
+		}
+		sb.WriteString(`{"rule_id":"r","severity":"low","target":"8.8.8.8","summary":"s"}`)
+	}
+	sb.WriteString(`]}`)
+	if r := f.do("POST", "/api/v1/ingest/incidents", f.plugin, sb.String()); r.Code != 413 {
+		t.Errorf("oversize batch: %d; want 413", r.Code)
+	}
+}

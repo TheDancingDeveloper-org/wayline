@@ -55,6 +55,7 @@ An unknown or revoked token gets 401.
 | `POST /api/v1/ingest/http` | `{"events":[HttpEvent]}` | 202 |
 | `POST /api/v1/ingest/metrics` | `{"snapshots":[HostMetricSnapshot]}` | 202 |
 | `POST /api/v1/ingest/decisions` | `{"decisions":[SecurityDecision]}` (plugin tokens only, at most 1,000) | 202 |
+| `POST /api/v1/ingest/incidents` | `{"incidents":[SecurityIncident]}` (plugin tokens only, at most 500) | 202 `{"accepted":N,"created":M}` |
 
 Manifest fields `name`, `kind` and `version` are 1–64 characters of letters,
 digits, `.`, `_` and `-`. `capabilities` is a subset of `entities`, `routes`,
@@ -294,6 +295,27 @@ Two contrib plugins are worked examples:
   `CROWDSEC_ENFORCE_ENABLED=true` and give it a CrowdSec watcher login and it
   also serves the enforcer routes, writing `origin: wayline` decisions to the
   CrowdSec Local API.
+
+### Push detection plugins
+
+A plugin with a `wl_plug_` token may read `GET /api/v1/flows` and `GET
+/api/v1/entities` (the SDK's `ListFlows` and `ListEntities`), so a detection
+plugin can match flows against the topology without an operator token. Agent
+tokens stay refused with 403. The plugin then reports what it found with
+`PushIncidents` (`POST /api/v1/ingest/incidents`).
+
+- `source` is the token's name; a body that names another source is refused
+  with 400, and a token named `wayline`, `operator`, `wayline-detector` or
+  `config` gets 403.
+- Each incident needs `rule_id`, a `target` that is an IP or CIDR, a
+  `severity` of `low`, `medium`, `high` or `critical`, and a non-empty
+  `summary` (at most 1,000 characters). `category`, `domains`, `hosts` and
+  `sample_paths` are length-bounded. The server sets `id`, `status` (`open`),
+  and the times.
+- A repeat of one `(rule_id, target)` within 15 minutes merges into the
+  existing incident, so a plugin may report the same finding on every poll.
+- Incidents are observed only. Nothing blocks a target unless an operator acts
+  or an existing policy already handles it.
 
 ### Push threat-intel plugins
 

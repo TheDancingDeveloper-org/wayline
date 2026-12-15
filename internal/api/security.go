@@ -38,6 +38,7 @@ func (s *Server) routeSecurity(mux *http.ServeMux, op func(http.Handler) http.Ha
 	mux.Handle("GET /api/v1/security/enforcers", op(http.HandlerFunc(s.secEnforcers)))
 	mux.Handle("POST /api/v1/plugins/rules", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.pluginRules)))
 	mux.Handle("POST /api/v1/ingest/decisions", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.ingestDecisions)))
+	mux.Handle("POST /api/v1/ingest/incidents", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.ingestIncidents)))
 }
 
 // secFail maps a Security error to a status. A safety gate refusal is a 409
@@ -402,6 +403,112 @@ func (s *Server) ingestDecisions(w http.ResponseWriter, r *http.Request) {
 	}
 	s.touch(r)
 	accepted(w, n)
+}
+
+// Limits on one POST /api/v1/ingest/incidents.
+const (
+	maxIngestIncidents = 500
+	maxIncidentList    = 20
+	maxIncidentItem    = 256
+	maxIncidentSummary = 1000
+	maxIncidentCat     = 100
+	maxIncidentRuleID  = 200
+	// incidentCooldown merges repeated reports of one (rule, target) pair.
+	incidentCooldown = 15 * time.Minute
+)
+
+var incidentSeverities = []string{"low", "medium", "high", "critical"}
+
+func boundedList(l []string) bool {
+	if len(l) > maxIncidentList {
+		return false
+	}
+	for _, v := range l {
+		if len(v) > maxIncidentItem {
+			return false
+		}
+	}
+	return true
+}
+
+// ingestIncidents records incidents a detection plugin reports. The source is
+// the plugin's token identity. Incidents are observed only: nothing here
+// blocks a target. Repeated reports of one (rule, target) merge.
+func (s *Server) ingestIncidents(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	var body struct {
+		Incidents []plugin.SecurityIncident `json:"incidents"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if len(body.Incidents) > maxIngestIncidents {
+		writeError(w, http.StatusRequestEntityTooLarge, "batch too large")
+		return
+	}
+	p, _ := PrincipalFrom(r.Context())
+	if slices.ContainsFunc(append([]string{plugin.SourceWayline}, reservedSources...), func(r string) bool { return strings.EqualFold(r, p.Name) }) {
+		writeError(w, http.StatusForbidden, "this token's name is reserved")
+		return
+	}
+	now := s.now().UTC()
+	for i := range body.Incidents {
+		inc := &body.Incidents[i]
+		bad := func(why string) {
+			writeError(w, http.StatusBadRequest, "incident "+strconv.Itoa(i)+": "+why)
+		}
+		inc.RuleID = strings.TrimSpace(inc.RuleID)
+		inc.Summary = strings.TrimSpace(inc.Summary)
+		inc.Severity = strings.ToLower(strings.TrimSpace(inc.Severity))
+		if inc.Source != "" && !strings.EqualFold(inc.Source, p.Name) {
+			bad("source must be omitted or match the token's identity")
+			return
+		}
+		target, _, err := plugin.ParseTarget(inc.Target)
+		switch {
+		case inc.RuleID == "" || len(inc.RuleID) > maxIncidentRuleID:
+			bad("rule_id is required and bounded")
+			return
+		case err != nil:
+			bad("target is not a valid IP or CIDR")
+			return
+		case !slices.Contains(incidentSeverities, inc.Severity):
+			bad("severity must be low, medium, high or critical")
+			return
+		case inc.Summary == "" || len(inc.Summary) > maxIncidentSummary:
+			bad("summary is required and bounded")
+			return
+		case len(inc.Category) > maxIncidentCat || len(inc.Note) > maxIncidentSummary:
+			bad("category or note too long")
+			return
+		case !boundedList(inc.Domains) || !boundedList(inc.Hosts) || !boundedList(inc.SamplePaths):
+			bad("domains, hosts or sample_paths too long")
+			return
+		}
+		inc.Target = target
+		inc.Source = p.Name
+		// The server owns identity, status, timing and links.
+		inc.ID, inc.Status, inc.DecisionID, inc.ExternalURL, inc.TargetHost = "", plugin.IncidentOpen, "", "", ""
+		inc.FirstSeen, inc.LastSeen = now, now
+		if inc.HitCount < 1 {
+			inc.HitCount = 1
+		}
+	}
+	created := 0
+	for _, inc := range body.Incidents {
+		_, isNew, err := s.secStore.UpsertIncident(r.Context(), inc, incidentCooldown)
+		if err != nil {
+			s.secFail(w, r, err)
+			return
+		}
+		if isNew {
+			created++
+		}
+	}
+	s.touch(r)
+	writeJSON(w, http.StatusAccepted, map[string]int{"accepted": len(body.Incidents), "created": created})
 }
 
 // audit logs an operator action: who, what and on which target.
