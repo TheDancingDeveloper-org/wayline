@@ -19,6 +19,7 @@ import { api, ApiError } from "../api";
 import { Async } from "../components/Async";
 import { safeHttpUrl } from "../components/EntityAnnotations";
 import { bySeverityThenRecent, Impacted, isMultiDomain, SeverityBadges } from "../components/Impact";
+import { HostIp } from "../components/HostIp";
 import { ttlLeft } from "../components/Threat";
 import { ago, num } from "../format";
 import { useLoad } from "../hooks";
@@ -139,7 +140,7 @@ function IncidentDrawer({
   act: Actions;
 }) {
   return (
-    <Drawer open={inc !== undefined} onClose={onClose} size="lg" title={inc ? inc.target : "Incident"} description={inc?.summary}>
+    <Drawer open={inc !== undefined} onClose={onClose} size="lg" title={inc ? (inc.target_host ? `${inc.target_host} (${inc.target})` : inc.target) : "Incident"} description={inc?.summary}>
       {inc && (
         <div className="flex flex-col gap-4 text-sm" data-testid="incident-drawer">
           <div className="flex flex-wrap items-center gap-2">
@@ -287,7 +288,7 @@ function IncidentsTab({ incidents, act, autoUnblock }: { incidents: SecurityInci
         if (i.status !== "enforced" && i.status !== "approved") return false;
       } else if (filter !== "all" && i.status !== filter) return false;
       if (!q) return true;
-      return [i.target, i.category, i.rule_id, i.source, i.summary, ...i.domains, ...(i.hosts ?? []), ...i.sample_paths].some((s) => s.toLowerCase().includes(q));
+      return [i.target, i.target_host ?? "", i.category, i.rule_id, i.source, i.summary, ...i.domains, ...(i.hosts ?? []), ...i.sample_paths].some((s) => s.toLowerCase().includes(q));
     })
     .sort(bySeverityThenRecent);
   const open = incidents.find((i) => i.id === openId);
@@ -329,7 +330,7 @@ function IncidentsTab({ incidents, act, autoUnblock }: { incidents: SecurityInci
                 <tr key={i.id} className="cursor-pointer border-t hover:bg-[rgb(var(--ch-elevated))]" data-testid="incident-row" onClick={() => setOpenId(i.id)}>
                   <td className={`${TD} font-mono font-medium`}>
                     <button type="button" className="font-mono hover:underline" aria-label={`Inspect incident ${i.target}`} onClick={() => setOpenId(i.id)}>
-                      {i.target}
+                      <HostIp ip={i.target} host={i.target_host} className="font-medium" />
                     </button>
                   </td>
                   <td className={TD}>
@@ -511,7 +512,9 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
           <tbody>
             {rows.map((d) => (
               <tr key={d.id} className="border-t" data-testid="decision-row">
-                <td className={`${TD} font-mono`}>{d.target}</td>
+                <td className={`${TD} font-mono`}>
+                  <HostIp ip={d.target} host={d.target_host} />
+                </td>
                 <td className={TD}>
                   <span className="inline-flex items-center gap-1">
                     <Badge variant={d.action === "block" ? "destructive" : "warning"}>{d.action}</Badge>
@@ -813,7 +816,9 @@ function AllowlistTab({ entries, act }: { entries: AllowlistEntry[]; act: Action
         <tbody>
           {[...protectedEntries, ...operator].map((e) => (
             <tr key={e.id} className="border-t" data-testid="allowlist-row">
-              <td className="px-2 py-1.5 align-middle font-mono">{e.cidr}</td>
+              <td className="px-2 py-1.5 align-middle font-mono">
+                <HostIp ip={e.cidr} host={e.host} />
+              </td>
               <td className="px-2 py-1.5 align-middle">
                 {e.source === "config" ? (
                   <Badge variant="info" title="Protected: set in configuration and cannot be removed here">

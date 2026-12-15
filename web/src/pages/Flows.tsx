@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { Async } from "../components/Async";
+import { HostIp } from "../components/HostIp";
 import { ThreatBadge, decisionFor } from "../components/Threat";
 import { RangeSelect } from "../components/RangeSelect";
 import { bytes, num, time } from "../format";
@@ -17,7 +18,7 @@ export function entityByIp(entities: Entity[], ip: string): Entity | undefined {
   return entities.find((e) => e.labels?.ip === ip);
 }
 
-function Who({ ip, entities, decisions }: { ip: string; entities: Entity[]; decisions: SecurityDecision[] }) {
+function Who({ ip, host, entities, decisions }: { ip: string; host?: string; entities: Entity[]; decisions: SecurityDecision[] }) {
   const e = entityByIp(entities, ip);
   const d = decisionFor(decisions, ip);
   return (
@@ -27,7 +28,7 @@ function Who({ ip, entities, decisions }: { ip: string; entities: Entity[]; deci
           {e.name} <span className="text-muted-foreground">({ip})</span>
         </span>
       ) : (
-        <span>{ip}</span>
+        <HostIp ip={ip} host={host} className="font-normal" />
       )}
       {d && <ThreatBadge action={d.action} source={d.source} title={`${d.action} · ${d.source}${d.reason ? ` · ${d.reason}` : ""}`} />}
     </span>
@@ -97,6 +98,8 @@ export function Flows() {
             return (
               f.src_ip.includes(q) ||
               f.dst_ip.includes(q) ||
+              (f.src_host ?? "").includes(q) ||
+              (f.dst_host ?? "").includes(q) ||
               observers.some((o) => o.toLowerCase().includes(q))
             );
           });
@@ -134,11 +137,11 @@ export function Flows() {
                           <tr key={`${when}-${i}`} className="border-t align-top" data-testid="flow-row">
                             <td className="p-2 tabular-nums">{time(when)}</td>
                             <td className="p-2">
-                              <Who ip={f.src_ip} entities={entities} decisions={decisions} />
+                              <Who ip={f.src_ip} host={f.src_host} entities={entities} decisions={decisions} />
                               {f.src_port ? <span className="text-muted-foreground">:{f.src_port}</span> : null}
                             </td>
                             <td className="p-2">
-                              <Who ip={f.dst_ip} entities={entities} decisions={decisions} />
+                              <Who ip={f.dst_ip} host={f.dst_host} entities={entities} decisions={decisions} />
                               {f.dst_port ? <span className="text-muted-foreground">:{f.dst_port}</span> : null}
                             </td>
                             <td className="p-2 uppercase">{f.protocol}</td>
