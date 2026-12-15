@@ -69,6 +69,8 @@ export interface MapVPN {
   gateway: string;
   compliance?: "compliant" | "non_compliant" | string;
   tunnel_status?: string;
+  /** Human-readable explanation for `compliance`, when the plugin reports one. */
+  reason?: string;
 }
 
 export interface MapNode {

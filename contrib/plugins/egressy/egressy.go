@@ -32,6 +32,8 @@ type Client struct {
 	Compliant   bool   `json:"compliant"`
 	UsageID     string `json:"usage_id"`
 	Running     bool   `json:"running"`
+	// ComplianceMessage is Egressy's human-readable reason for the state.
+	ComplianceMessage string `json:"compliance_message"`
 }
 
 // ClientList decodes the snapshot's clients, which Egressy v2 serves as an
@@ -233,6 +235,10 @@ func (e *Enricher) Sync(ctx context.Context) (plugin.Topology, error) {
 			"vpn_gateway":       "egressy",
 			"vpn_compliance":    compliance,
 			"vpn_tunnel_status": tunnel,
+			"vpn_running":       fmt.Sprint(c.Running),
+		}
+		if msg := strings.TrimSpace(c.ComplianceMessage); msg != "" {
+			labels["vpn_compliance_reason"] = msg
 		}
 		if c.UsageID != "" {
 			labels["usage_id"] = c.UsageID
@@ -307,7 +313,11 @@ func (e *Enricher) Enrich(ctx context.Context, entities []plugin.Entity) ([]plug
 				"vpn_gateway":       "egressy",
 				"vpn_compliance":    compliance,
 				"vpn_tunnel_status": tunnel,
+				"vpn_running":       fmt.Sprint(c.Running),
 			},
+		}
+		if msg := strings.TrimSpace(c.ComplianceMessage); msg != "" {
+			enr.Annotations["vpn_compliance_reason"] = msg
 		}
 		if link != "" {
 			enr.Links = []pluginsdk.Link{{Label: "egressy", URL: link}}

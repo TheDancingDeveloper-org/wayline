@@ -391,7 +391,7 @@ export const mapResponse: MapResponse = (() => {
       vpn: { gateway: "egressy", compliance: "compliant", tunnel_status: "up" } }),
     mapNode({ id: "container:vpn-leaky", kind: "container", name: "leaky-client", source: "egressy", tier: "workload", active: true,
       ips: ["192.0.2.121"], labels: { vpn_gateway: "egressy", vpn_compliance: "non_compliant", vpn_tunnel_status: "down" },
-      vpn: { gateway: "egressy", compliance: "non_compliant", tunnel_status: "down" } }),
+      vpn: { gateway: "egressy", compliance: "non_compliant", tunnel_status: "down", reason: "enrolled pod is not running" } }),
     mapNode({ id: "svc-billing", kind: "service", name: "billing", source: "billing-enricher", tier: "workload" }),
   ];
   const edges: MapEdge[] = [

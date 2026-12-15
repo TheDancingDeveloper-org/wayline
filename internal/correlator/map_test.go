@@ -179,7 +179,8 @@ func TestBuildMapHTTPTraceEdgesHostMetricsAndVPN(t *testing.T) {
 			ent("host:edgebox", "host", "edgebox", "agent", nil),
 			ent("upstream:10.0.0.5:8080", "upstream", "10.0.0.5:8080", "caddy-config", map[string]string{"ip": "10.0.0.5"}),
 			ent("container:vpn1", "container", "vpn1", "egressy", map[string]string{
-				"vpn_gateway": "egressy", "vpn_compliance": "non_compliant", "vpn_tunnel_status": "down"}),
+				"vpn_gateway": "egressy", "vpn_compliance": "non_compliant", "vpn_tunnel_status": "down",
+				"vpn_compliance_reason": "enrolled pod is not running"}),
 		},
 		Edges: []plugin.RouteEdge{
 			{ID: "cf:app", FromEntityID: "domain:app.example.com", ToEntityID: "host:edgebox", Kind: "cloudflare_tunnel", Source: "cloudflare"},
@@ -235,7 +236,7 @@ func TestBuildMapHTTPTraceEdgesHostMetricsAndVPN(t *testing.T) {
 		t.Fatalf("edgebox metrics %+v", eb.Metrics)
 	}
 	vpn := node(t, m, "container:vpn1")
-	if vpn.VPN == nil || vpn.VPN.Gateway != "egressy" || vpn.VPN.Compliance != "non_compliant" || vpn.VPN.TunnelStatus != "down" {
+	if vpn.VPN == nil || vpn.VPN.Gateway != "egressy" || vpn.VPN.Compliance != "non_compliant" || vpn.VPN.TunnelStatus != "down" || vpn.VPN.Reason != "enrolled pod is not running" {
 		t.Fatalf("vpn %+v", vpn.VPN)
 	}
 	if up := node(t, m, "upstream:10.0.0.5:8080"); up.Tier != correlator.TierWorkload || !slices.Contains(up.IPs, "10.0.0.5") {

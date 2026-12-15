@@ -142,7 +142,7 @@ func TestStatusCachedWithinTTL(t *testing.T) {
 }
 
 const v2JSON = `{"schema_version":2,"protection":"enforced","availability":"healthy","clients":{
- "k8s-b":{"container_id":"k8s-bbbbbbbbbbbbbb","usage_id":"ns/b","name":"beta","ipv4_address":"172.30.0.242","ipv6_address":null,"compliant":false,"running":false},
+ "k8s-b":{"container_id":"k8s-bbbbbbbbbbbbbb","usage_id":"ns/b","name":"beta","ipv4_address":"172.30.0.242","ipv6_address":null,"compliant":false,"running":false,"compliance_message":"enrolled pod is not running"},
  "k8s-a":{"container_id":"","usage_id":"ns/a","name":"alpha","ipv4_address":"172.30.0.241","ipv6_address":"2001:db8::1","compliant":true,"running":true}
 }}`
 
@@ -206,7 +206,11 @@ func TestSyncEmitsEntitiesAndBindings(t *testing.T) {
 		l["ipv6_address"] != "2001:db8::1" || l["link.egressy"] != "https://egressy.example.test/" {
 		t.Fatalf("entity = %+v", en)
 	}
-	if l := top.Entities[1].Labels; l["vpn_compliance"] != "non_compliant" || l["running"] != "false" {
+	if _, ok := top.Entities[0].Labels["vpn_compliance_reason"]; ok || l["vpn_running"] != "true" {
+		t.Fatalf("alpha reason/running = %v", l)
+	}
+	if l := top.Entities[1].Labels; l["vpn_compliance"] != "non_compliant" || l["running"] != "false" ||
+		l["vpn_running"] != "false" || l["vpn_compliance_reason"] != "enrolled pod is not running" {
 		t.Fatalf("beta labels = %v", l)
 	}
 	if _, ok := top.Entities[1].Labels["ipv6_address"]; ok {
@@ -243,5 +247,27 @@ func TestEnrichMatchesNameUsageIDIPAndContainerPrefix(t *testing.T) {
 	out, err := e.Enrich(context.Background(), ents)
 	if err != nil || len(out) != 4 {
 		t.Fatalf("out=%+v err=%v", out, err)
+	}
+}
+
+func TestEnrichCarriesComplianceReason(t *testing.T) {
+	var st Status
+	if err := json.Unmarshal([]byte(v2JSON), &st); err != nil {
+		t.Fatal(err)
+	}
+	e := &Enricher{Fetcher: fakeFetcher{st: st}, TTL: time.Minute}
+	out, err := e.Enrich(context.Background(), []plugin.Entity{
+		{ID: "x:beta", Name: "beta"}, {ID: "x:alpha", Name: "alpha"},
+	})
+	if err != nil || len(out) != 2 {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	if a := out[0].Annotations; a["vpn_compliance_reason"] != "enrolled pod is not running" || a["vpn_running"] != "false" {
+		t.Fatalf("beta annotations = %v", a)
+	}
+	if a := out[1].Annotations; a["vpn_running"] != "true" {
+		t.Fatalf("alpha annotations = %v", a)
+	} else if _, ok := a["vpn_compliance_reason"]; ok {
+		t.Fatalf("alpha has reason: %v", a)
 	}
 }

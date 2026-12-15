@@ -328,11 +328,13 @@ describe("Traffic Map page", () => {
     await ready();
     const leaky = nodeEl("container:vpn-leaky");
     expect(leaky.dataset.status).toBe("error");
-    expect(within(leaky).getByTestId("vpn-badge")).toHaveTextContent("non-compliant");
+    expect(within(leaky).getByTestId("vpn-badge")).toHaveTextContent("VPN non-compliant");
+    expect(within(leaky).getByTestId("vpn-badge").closest("[title]")).toHaveAttribute("title", expect.stringContaining("enrolled pod is not running"));
     expect(within(nodeEl("container:vpn-dl")).getByTestId("vpn-badge")).toHaveTextContent("compliant");
     fireEvent.click(leaky);
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("region", { name: "VPN" })).toHaveTextContent(/non_compliant.*tunnel down/);
+    expect(within(dialog).getByTestId("vpn-reason")).toHaveTextContent("enrolled pod is not running");
   });
 
   it("inspects an edge with its traces", async () => {

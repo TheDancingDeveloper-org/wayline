@@ -23,6 +23,8 @@ import {
   LaneMore,
   MapNodeCard,
   nodeStatus,
+  vpnLabel,
+  vpnTitle,
   type LaneFlowNode,
   type MapFlowNode,
   type MoreFlowNode,
@@ -210,10 +212,10 @@ function VpnBadge({ n }: { n: MapNode }) {
   if (!n.vpn) return null;
   const bad = n.vpn.compliance === "non_compliant";
   return (
-    <Badge variant={bad ? "destructive" : "success"}>
+    <Badge variant={bad ? "destructive" : "success"} title={vpnTitle(n.vpn)}>
       <span className="inline-flex items-center gap-1">
         {bad ? <ShieldAlert size={12} aria-hidden /> : <ShieldCheck size={12} aria-hidden />}
-        {bad ? "non-compliant" : (n.vpn.compliance ?? "vpn")}
+        {vpnLabel(n.vpn)}
       </span>
     </Badge>
   );
@@ -428,6 +430,17 @@ function NodeDetail({ map, node, range, onJump }: { map: MapResponse; node: MapN
           <p>
             {node.vpn.gateway} · compliance <strong>{node.vpn.compliance ?? "unknown"}</strong> · tunnel <strong>{node.vpn.tunnel_status ?? "unknown"}</strong>
           </p>
+          {node.vpn.reason ? (
+            <p data-testid="vpn-reason" className={node.vpn.compliance === "non_compliant" ? "font-medium text-destructive" : "text-muted-foreground"}>
+              {node.vpn.reason}
+            </p>
+          ) : (
+            node.vpn.compliance === "non_compliant" && (
+              <p data-testid="vpn-reason" className="text-muted-foreground">
+                This workload is enrolled in the VPN/egress gateway but is not meeting its compliance policy; the plugin gave no reason.
+              </p>
+            )
+          )}
         </section>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
