@@ -410,6 +410,9 @@ describe("security overlays", () => {
     expect(panel).toHaveTextContent("Active blocks");
     expect(panel).toHaveTextContent("Open incidents");
     expect(panel).toHaveTextContent("1/1");
+    const names = await screen.findByTestId("overview-enforcers");
+    expect(names).toHaveTextContent("edge-waf · enforce");
+    expect(within(names).getByTitle("Edge firewall IP access rules (block)")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open Security" })).toHaveAttribute("href", "/security");
   });
 

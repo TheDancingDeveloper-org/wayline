@@ -210,9 +210,10 @@ func (e *LAPIEnforcer) do(ctx context.Context, method, path string, q url.Values
 // credentials log in.
 func (e *LAPIEnforcer) Status(ctx context.Context) (plugin.EnforcerStatusResponse, error) {
 	st := plugin.EnforcerStatusResponse{
-		Scopes:  []string{plugin.ScopeIP, plugin.ScopeCIDR},
-		Actions: []string{plugin.ActionBlock, plugin.ActionChallenge},
-		Version: Version,
+		Scopes:      []string{plugin.ScopeIP, plugin.ScopeCIDR},
+		Actions:     []string{plugin.ActionBlock, plugin.ActionChallenge},
+		Version:     Version,
+		Description: "CrowdSec LAPI bans (origin: " + waylineOrigin + ")",
 	}
 	if _, err := e.token(ctx, false); err != nil {
 		return st, err

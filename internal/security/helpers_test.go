@@ -55,7 +55,7 @@ type fakeEnforcer struct {
 func (f *fakeEnforcer) Status(context.Context) (plugin.EnforcerStatusResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return plugin.EnforcerStatusResponse{Healthy: f.healthy, Scopes: []string{"ip", "cidr"}, Actions: []string{"block", "challenge"}, ActiveCount: len(f.enforced) - len(f.revoked)}, nil
+	return plugin.EnforcerStatusResponse{Healthy: f.healthy, Scopes: []string{"ip", "cidr"}, Actions: []string{"block", "challenge"}, ActiveCount: len(f.enforced) - len(f.revoked), Description: "fake firewall (block)"}, nil
 }
 
 func (f *fakeEnforcer) Enforce(_ context.Context, r plugin.EnforceRequest) (plugin.EnforceResponse, error) {

@@ -427,6 +427,7 @@ func (d *Dispatcher) PollStatus(ctx context.Context) []plugin.EnforcerStatus {
 			}
 			e.status.Healthy = resp.Healthy
 			e.status.ActiveCount = resp.ActiveCount
+			e.status.Description = cleanDescription(resp.Description)
 			if len(e.scopes) == 0 {
 				e.status.Scopes = nonNil(resp.Scopes)
 			}
@@ -440,6 +441,21 @@ func (d *Dispatcher) PollStatus(ctx context.Context) []plugin.EnforcerStatus {
 	}
 	wg.Wait()
 	return d.Statuses()
+}
+
+// cleanDescription strips control characters and bounds the length of a
+// plugin-reported description.
+func cleanDescription(s string) string {
+	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s))
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200])
+	}
+	return s
 }
 
 func nonNil(s []string) []string {

@@ -352,9 +352,24 @@ func note(decisionID, reason string) string {
 	return truncate(clean(notePrefix+decisionID+" "+reason, maxComment+len(notePrefix)+128), maxComment+len(notePrefix)+128)
 }
 
+// describe says what this enforcer blocks, from its configuration.
+func (e *Enforcer) describe() string {
+	if e.Cfg.Mode == ModeList {
+		if e.Cfg.ListName != "" {
+			return "Cloudflare custom IP list (" + e.Cfg.ListName + ")"
+		}
+		return "Cloudflare custom IP list"
+	}
+	if e.Cfg.ZoneID != "" {
+		return "Cloudflare zone IP access rules (block)"
+	}
+	return "Cloudflare account IP access rules (block)"
+}
+
 // Status implements pluginsdk.Enforcer.
 func (e *Enforcer) Status(ctx context.Context) (plugin.EnforcerStatusResponse, error) {
 	st := plugin.EnforcerStatusResponse{Scopes: []string{plugin.ScopeIP, plugin.ScopeCIDR}, Version: Version}
+	st.Description = e.describe()
 	if e.Cfg.Mode == ModeList {
 		id, err := e.resolveList(ctx)
 		if err != nil {

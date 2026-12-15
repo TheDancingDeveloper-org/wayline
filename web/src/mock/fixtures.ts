@@ -484,5 +484,5 @@ export const securityAllowlist: AllowlistEntry[] = [
 ];
 
 export const securityEnforcers: EnforcerStatus[] = [
-  { name: "edge-waf", healthy: true, mode: "enforce", scopes: ["ip", "cidr"], actions: ["block", "challenge"], active_count: 2, last_checked: ago(1) },
+  { name: "edge-waf", healthy: true, mode: "enforce", scopes: ["ip", "cidr"], actions: ["block", "challenge"], active_count: 2, description: "Edge firewall IP access rules (block)", last_checked: ago(1) },
 ];

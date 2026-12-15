@@ -243,6 +243,9 @@ func TestListModeEnforceRevokeStatus(t *testing.T) {
 	if err != nil || !st.Healthy || st.ActiveCount != 1 || len(st.Actions) != 1 || st.Actions[0] != "block" || len(st.Scopes) != 2 {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
+	if !strings.HasPrefix(st.Description, "Cloudflare custom IP list") {
+		t.Errorf("description = %q", st.Description)
+	}
 
 	rv, err := e.Revoke(ctx, plugin.RevokeRequest{DecisionID: "dec-1", Target: "203.0.113.9", ExternalID: resp.ExternalID})
 	if err != nil || !rv.Revoked || len(f.items) != 0 {
@@ -341,6 +344,9 @@ func TestAccessRuleModeLifecycle(t *testing.T) {
 	st, err := e.Status(ctx)
 	if err != nil || !st.Healthy || st.ActiveCount != 2 || len(st.Actions) != 2 {
 		t.Fatalf("status = %+v, %v", st, err)
+	}
+	if st.Description != "Cloudflare zone IP access rules (block)" {
+		t.Errorf("description = %q", st.Description)
 	}
 	last := f.calls[len(f.calls)-1]
 	if last.Method != http.MethodGet || !strings.Contains(last.Query, "per_page=1") || !strings.Contains(last.Query, "notes=wayline") {

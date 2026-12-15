@@ -738,7 +738,10 @@ function RulesTab({ rules, externalRules, detectorEnabled, enforcers, tripped, a
             <tbody>
               {enforcers.map((e) => (
                 <tr key={e.name} className="border-t" data-testid="enforcer-row">
-                  <td className="px-2 py-1.5 align-middle font-medium">{e.name}</td>
+                  <td className="px-2 py-1.5 align-middle">
+                    <div className="font-medium">{e.name}</div>
+                    {e.description && <div className="text-xs text-muted-foreground" data-testid="enforcer-description">{e.description}</div>}
+                  </td>
                   <td className="px-2 py-1.5 align-middle">
                     <Badge variant={e.healthy ? "success" : "destructive"}>{e.healthy ? "healthy" : "unhealthy"}</Badge>
                     {e.last_error && <div className="mt-1 text-xs text-[rgb(var(--ch-danger))]">{e.last_error}</div>}
@@ -980,6 +983,24 @@ export function Security() {
                   <span>
                     Circuit breaker tripped for {o.breaker_tripped.join(", ")}: automatic enforcement is paused. Set the rule&apos;s mode to enforce again to reset it.
                   </span>
+                </div>
+              )}
+              {d.enforcers.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2" aria-label="Active enforcers" data-testid="enforcer-chips">
+                  {d.enforcers.map((e) => (
+                    <button
+                      key={e.name}
+                      type="button"
+                      title={e.description || undefined}
+                      onClick={() => setTab("rules")}
+                      className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs hover:bg-muted"
+                      data-testid="enforcer-chip"
+                    >
+                      <span className={`inline-block size-2 rounded-full ${e.healthy ? "bg-[rgb(var(--ch-success))]" : "bg-[rgb(var(--ch-warning))]"}`} aria-label={e.healthy ? "healthy" : "unhealthy"} />
+                      <span className="font-medium">{e.name} · {e.mode}</span>
+                      {e.description && <span className="text-muted-foreground">{e.description}</span>}
+                    </button>
+                  ))}
                 </div>
               )}
               <PolicyBar minSeverity={o.auto_block_min_severity ?? "medium"} autoUnblock={o.auto_unblock ?? true} act={act} />

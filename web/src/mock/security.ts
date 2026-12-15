@@ -162,6 +162,7 @@ function overview(): SecurityOverview {
     pending_approvals: state.incidents.filter((i) => i.status === "open" && state.rules.find((r) => r.id === i.rule_id)?.mode === "approve").length,
     enforcers_total: state.enforcers.length,
     enforcers_healthy: state.enforcers.filter((e) => e.healthy).length,
+    enforcers: state.enforcers.map((e) => ({ name: e.name, mode: e.mode, healthy: e.healthy, description: e.description, active_count: e.active_count })),
     breaker_tripped: [],
     allowlist_count: state.allowlist.length,
     auto_unblock: state.policy.auto_unblock,
