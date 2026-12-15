@@ -1,0 +1,60 @@
+[Unit]
+Description=Wayline host agent (read-only network observability)
+Documentation=https://github.com/TheDancingDeveloper-org/wayline
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/wayline-agent -config /etc/wayline/agent.yaml
+Restart=on-failure
+RestartSec=10s
+
+# Run as a transient unprivileged user. Grant read access to the access logs
+# with a group (for example SupplementaryGroups=adm, or caddy/traefik/nginx).
+DynamicUser=yes
+SupplementaryGroups=adm
+StateDirectory=wayline-agent
+StateDirectoryMode=0700
+# spool.dir in agent.yaml should be /var/lib/wayline-agent/spool.
+LoadCredential=agent-token:/etc/wayline/agent.token
+# token_file in agent.yaml should be ${CREDENTIALS_DIRECTORY}/agent-token,
+# i.e. /run/credentials/wayline-agent.service/agent-token.
+
+# Read-only posture: the agent never writes outside its state directory.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=default
+ReadOnlyPaths=/etc/wayline /var/log
+# tailscaled's local API socket (read-only status queries).
+BindReadOnlyPaths=-/var/run/tailscale
+
+# Host network namespace is required to see conntrack and /proc/net.
+PrivateNetwork=no
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @module @raw-io @debug @cpu-emulation @obsolete
+UMask=0077
+
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
