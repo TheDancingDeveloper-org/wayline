@@ -17,6 +17,11 @@ import type {
   OverviewSummary,
   PluginsResponse,
   RequestTrace,
+  AllowlistEntry,
+  EnforcerStatus,
+  SecurityDecision,
+  SecurityIncident,
+  SecurityRule,
   ServerConfig,
 } from "../types";
 
@@ -316,7 +321,9 @@ export const mapResponse: MapResponse = (() => {
     mapNode({ id: "ts-laptop", kind: "host", name: "laptop", zone_id: "overlay", source: "tailscale", tier: "host", active: true,
       ips: ["198.51.100.7"], labels: { ip: "198.51.100.7" }, metrics: { ...zeroMetrics, flows: 1, bytes: 350_000, packets: 900 } }),
     mapNode({ id: "ts-phone", kind: "host", name: "phone", zone_id: "overlay", source: "tailscale", tier: "host",
-      ips: ["198.51.100.8"], labels: { ip: "198.51.100.8" } }),
+      ips: ["198.51.100.8"], labels: { ip: "198.51.100.8" },
+      threat: { status: "blocked", category: "listed-by-feed", source: "intel-feed", action: "block",
+        expires_at: new Date(Date.now() + 5 * 3_600_000).toISOString(), url: "https://intel.example.test/ip/198.51.100.8" } }),
     mapNode({ id: "host-app", kind: "host", name: "app-01", zone_id: "lan", source: "agent", tier: "host", active: true,
       ips: ["192.0.2.21"], labels: { ip: "192.0.2.21" }, host_metrics: hostMetrics("app-01"),
       metrics: { ...zeroMetrics, requests: 2, errors_5xx: 1, flows: 3, bytes: 16_550_000, packets: 13_000 } }),
@@ -367,3 +374,56 @@ export const mapResponse: MapResponse = (() => {
     },
   };
 })();
+
+// ---- Security fixtures (vendor-agnostic: sources are plain names) ----
+
+const soon = (min: number): string => new Date(Date.now() + min * MIN).toISOString();
+
+export const securityRules: SecurityRule[] = [
+  { id: "multi-domain-scan", name: "Multi-domain scanner", description: "One address probing several domains for sensitive paths.",
+    category: "scanner", enabled: true, mode: "approve", window_sec: 300, threshold: 20, min_domains: 2, action: "block", ttl_sec: 3600, updated_at: ago(600) },
+  { id: "auth-burst", name: "Auth failure burst", description: "Many 401/403 responses from one address.",
+    category: "bruteforce", enabled: true, mode: "observe", window_sec: 120, threshold: 30, action: "challenge", ttl_sec: 1800, updated_at: ago(600) },
+  { id: "error-storm", name: "5xx storm", description: "An address that keeps triggering server errors.",
+    category: "abuse", enabled: false, mode: "observe", window_sec: 300, threshold: 50, action: "block", ttl_sec: 900, updated_at: ago(600) },
+];
+
+export const securityIncidents: SecurityIncident[] = [
+  { id: "inc-1", rule_id: "multi-domain-scan", category: "scanner", severity: "high", source: "wayline-detector", target: "198.51.100.23",
+    status: "open", summary: "198.51.100.23 probed 2 domains for sensitive paths (46 hits in 5m)",
+    domains: ["app.example.test", "blog.example.test"], sample_paths: ["/.env", "/wp-login.php", "/.git/config", "/admin"],
+    hit_count: 46, first_seen: ago(9), last_seen: ago(1) },
+  { id: "inc-2", rule_id: "auth-burst", category: "bruteforce", severity: "medium", source: "wayline-detector", target: "203.0.113.200",
+    status: "open", summary: "203.0.113.200 failed authentication 41 times in 2m",
+    domains: ["app.example.test"], sample_paths: ["/login", "/api/session"], hit_count: 41, first_seen: ago(30), last_seen: ago(28) },
+  { id: "inc-3", rule_id: "multi-domain-scan", category: "scanner", severity: "high", source: "wayline-detector", target: "198.51.100.8",
+    status: "enforced", summary: "198.51.100.8 flagged by an external feed", domains: ["blog.example.test"], sample_paths: ["/xmlrpc.php"],
+    hit_count: 12, first_seen: ago(180), last_seen: ago(120), decision_id: "dec-2", external_url: "https://intel.example.test/ip/198.51.100.8" },
+  { id: "inc-4", rule_id: "error-storm", category: "abuse", severity: "low", source: "wayline-detector", target: "203.0.113.77",
+    status: "dismissed", summary: "203.0.113.77 caused 55 5xx responses", domains: ["old.example.test"], sample_paths: ["/search?q=%"],
+    hit_count: 55, first_seen: ago(1500), last_seen: ago(1490) },
+];
+
+export const securityDecisions: SecurityDecision[] = [
+  { id: "dec-1", target: "203.0.113.150", scope: "ip", action: "block", source: "operator", reason: "Manual block after abuse report", category: "manual",
+    simulated: false, status: "active", created_at: ago(40), expires_at: soon(20),
+    receipts: [{ id: "rc-1", decision_id: "dec-1", enforcer: "edge-waf", status: "applied", external_id: "edge-rule-17", updated_at: ago(40) }] },
+  { id: "dec-2", target: "198.51.100.8", scope: "ip", action: "block", source: "intel-feed", reason: "Listed by threat feed", category: "listed-by-feed",
+    simulated: false, status: "active", created_at: ago(120), expires_at: soon(300), external_url: "https://intel.example.test/ip/198.51.100.8", incident_id: "inc-3",
+    receipts: [{ id: "rc-2", decision_id: "dec-2", enforcer: "edge-waf", status: "failed", error: "upstream rejected the rule", updated_at: ago(119) }] },
+  { id: "dec-3", target: "203.0.113.48/28", scope: "cidr", action: "challenge", source: "wayline-detector", rule_id: "auth-burst", reason: "Credential stuffing range", category: "bruteforce",
+    simulated: true, status: "active", created_at: ago(15), expires_at: soon(45),
+    receipts: [{ id: "rc-3", decision_id: "dec-3", enforcer: "edge-waf", status: "dry_run", updated_at: ago(15) }] },
+  { id: "dec-4", target: "203.0.113.9", scope: "ip", action: "block", source: "wayline-detector", rule_id: "multi-domain-scan", reason: "Scanner", category: "scanner",
+    simulated: false, status: "expired", created_at: ago(3000), expires_at: ago(2000), receipts: [] },
+];
+
+export const securityAllowlist: AllowlistEntry[] = [
+  { id: "al-1", cidr: "10.0.0.0/8", comment: "private range (built in)", source: "config", created_at: ago(5000) },
+  { id: "al-2", cidr: "192.168.0.0/16", comment: "private range (built in)", source: "config", created_at: ago(5000) },
+  { id: "al-3", cidr: "198.51.100.7", comment: "operator laptop", source: "operator", created_at: ago(1000) },
+];
+
+export const securityEnforcers: EnforcerStatus[] = [
+  { name: "edge-waf", healthy: true, mode: "enforce", scopes: ["ip", "cidr"], actions: ["block", "challenge"], active_count: 2, last_checked: ago(1) },
+];

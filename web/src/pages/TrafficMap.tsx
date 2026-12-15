@@ -1,4 +1,4 @@
-import { Badge, Button, Drawer, EmptyState, Input, PageContainer, PageHeader } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Drawer, toast, EmptyState, Input, PageContainer, PageHeader } from "@braedonsaunders/appkit-ui";
 import {
   Background,
   BackgroundVariant,
@@ -12,11 +12,12 @@ import {
   type Edge,
   type Node,
 } from "@xyflow/react";
-import { ExternalLink, Maximize2, Move, Search, ShieldAlert, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { ExternalLink, Maximize2, ShieldX, Move, Search, ShieldAlert, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { Async } from "../components/Async";
 import { safeHttpUrl } from "../components/EntityAnnotations";
+import { decisionFor, ttlLeft } from "../components/Threat";
 import {
   LaneHeader,
   MapNodeCard,
@@ -48,6 +49,8 @@ export interface ViewOptions {
   search: string;
   hiddenLayers: ReadonlySet<EdgeLayer>;
   hiddenTiers: ReadonlySet<MapTier>;
+  /** Spotlight nodes that carry a threat verdict (and their routes). */
+  threatsOnly?: boolean;
 }
 
 export interface View {
@@ -97,6 +100,14 @@ export function viewOf(m: MapResponse, o: ViewOptions): View {
   edges = edges.filter((e) => ids.has(e.from) && ids.has(e.to));
 
   let noMatch = false;
+  if (o.threatsOnly) {
+    const hits = nodes.filter((n) => n.threat).map((n) => n.id);
+    noMatch = hits.length === 0;
+    const route = connectedRoute(hits, edges);
+    nodes = nodes.filter((n) => route.has(n.id));
+    ids = new Set(nodes.map((n) => n.id));
+    edges = edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+  }
   if (o.search.trim()) {
     const hits = nodes.filter((n) => matchesSearch(n, o.search)).map((n) => n.id);
     noMatch = hits.length === 0;
@@ -298,6 +309,69 @@ function neighbourHops(pairs: [string, string][]): { id: string; kind: string }[
   return [...kinds].map(([id, k]) => ({ id, kind: k.join(", ") }));
 }
 
+function SecuritySection({ node }: { node: MapNode }) {
+  const t = node.threat!;
+  const ip = node.ips[0];
+  const link = safeHttpUrl(t.url);
+  const state = useLoad(async () => {
+    const [d, e] = await Promise.all([api.security.decisions({ status: "active" }), api.security.enforcers()]);
+    return { decisions: d.decisions, enforcers: e.enforcers };
+  }, [node.id]).data;
+  const decision = state && node.ips.map((i) => decisionFor(state.decisions, i)).find(Boolean);
+  const canAct = !!state && state.enforcers.length > 0 && !!ip;
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<string>();
+  const run = async (fn: () => Promise<unknown>, msg: string) => {
+    setBusy(true);
+    try {
+      await fn();
+      setDone(msg);
+      toast.success(msg);
+    } catch (e) {
+      toast.error(e instanceof ApiError || e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section aria-label="Security" className="flex flex-col gap-2 rounded-lg border border-[rgb(var(--ch-danger)/0.4)] p-3">
+      <h3 className="flex items-center gap-1.5 text-sm font-medium">
+        <ShieldX size={14} aria-hidden /> Security
+      </h3>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Badge variant="destructive">{t.action ?? t.status}</Badge>
+        <Badge variant="outline">{t.status}</Badge>
+        {t.source && <Badge variant="secondary">{t.source}</Badge>}
+        {t.category && <Badge variant="outline">{t.category}</Badge>}
+        {t.simulated && <Badge variant="info">simulated</Badge>}
+        {t.expires_at && <span className="text-xs text-muted-foreground">{ttlLeft(t.expires_at)}</span>}
+      </div>
+      {link && (
+        <a href={link} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-sm text-[rgb(var(--ch-primary))] underline-offset-2 hover:underline">
+          Threat details <ExternalLink size={12} aria-hidden />
+        </a>
+      )}
+      {done && <p className="text-xs text-muted-foreground">{done}</p>}
+      {canAct && !done && (
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Security actions">
+          {decision ? (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.security.revokeDecision(decision.id), `Revoked ${decision.target}`)}>
+              Revoke
+            </Button>
+          ) : (
+            <Button size="sm" disabled={busy} onClick={() => void run(() => api.security.createDecision({ target: ip!, action: "block", ttl_sec: 3600, reason: "Blocked from the traffic map" }), `Blocked ${ip}`)}>
+              Block
+            </Button>
+          )}
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.security.addAllowlist(ip!, "Allowlisted from the traffic map"), `${ip} allowlisted`)}>
+            Allowlist
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function NodeDetail({ map, node, range, onJump }: { map: MapResponse; node: MapNode; range: RangeKey; onJump: (id: string) => void }) {
   const names = new Map(map.nodes.map((n) => [n.id, n.name]));
   const up = neighbourHops(map.edges.filter((e) => e.to === node.id).map((e) => [e.from, e.kind]));
@@ -313,6 +387,7 @@ function NodeDetail({ map, node, range, onJump }: { map: MapResponse; node: MapN
         {node.source && <Badge variant="secondary">{node.source}</Badge>}
         <VpnBadge n={node} />
       </div>
+      {node.threat && <SecuritySection node={node} />}
       <MetricGrid m={node.metrics} range={range} />
       {node.ips.length > 0 && (
         <section aria-label="Bound IPs" className="flex flex-col gap-1">
@@ -420,7 +495,7 @@ function Legend() {
       {line({ stroke: "rgb(var(--ch-accent-cyan))", strokeWidth: 2, strokeDasharray: "5 4" }, "Flows")}
       {line({ stroke: "rgb(var(--ch-border-strong))", strokeWidth: 1.5 }, "DNS / declared route")}
       {dot("bg-[rgb(var(--ch-success))]", "active")}
-      {dot("bg-[rgb(var(--ch-danger))]", "5xx / non-compliant")}
+      {dot("bg-[rgb(var(--ch-danger))]", "5xx / non-compliant / threat")}
       {dot("bg-[rgb(var(--ch-fg-muted))] opacity-50", "idle")}
     </div>
   );
@@ -618,13 +693,15 @@ function MapView({ map, range }: { map: MapResponse; range: RangeKey }) {
   const [selection, setSelection] = useState<Selection>(null);
   const [fitNonce, setFitNonce] = useState(0);
   const [arrange, setArrange] = useState(false);
+  const [threatsOnly, setThreatsOnly] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const activeFilters = hiddenLayers.size + hiddenTiers.size;
+  const threatCount = map.nodes.filter((n) => n.threat).length;
+  const activeFilters = hiddenLayers.size + hiddenTiers.size + (threatsOnly ? 1 : 0);
   const flow = useReactFlow();
 
-  const view = useMemo(() => viewOf(map, { scope, search, hiddenLayers, hiddenTiers }), [map, scope, search, hiddenLayers, hiddenTiers]);
+  const view = useMemo(() => viewOf(map, { scope, search, hiddenLayers, hiddenTiers, threatsOnly }), [map, scope, search, hiddenLayers, hiddenTiers, threatsOnly]);
   const counts = useMemo(() => scopeCounts(map, { hiddenLayers, hiddenTiers }), [map, hiddenLayers, hiddenTiers]);
-  const fitKey = `${scope}|${search}|${[...hiddenLayers].join()}|${[...hiddenTiers].join()}|${fitNonce}`;
+  const fitKey = `${scope}|${search}|${[...hiddenLayers].join()}|${[...hiddenTiers].join()}|${threatsOnly}|${fitNonce}`;
 
   const jump = (id: string) => {
     if (!view.nodes.some((n) => n.id === id)) {
@@ -699,6 +776,10 @@ function MapView({ map, range }: { map: MapResponse; range: RangeKey }) {
           ))}
         </div>
         <span className="h-5 w-px bg-[rgb(var(--ch-border))]" aria-hidden />
+        <Pill pressed={threatsOnly} onClick={() => setThreatsOnly((v) => !v)} label="Threats only">
+          Threats{threatCount > 0 && <span className="ml-1 tabular-nums opacity-80">{threatCount}</span>}
+        </Pill>
+        <span className="h-5 w-px bg-[rgb(var(--ch-border))]" aria-hidden />
         <div className="flex flex-wrap gap-1" role="group" aria-label="Tiers">
           {TIERS.map((t) => (
             <Pill key={t.id} pressed={!hiddenTiers.has(t.id)} onClick={() => setHiddenTiers(toggle(hiddenTiers, t.id))}>
@@ -713,8 +794,10 @@ function MapView({ map, range }: { map: MapResponse; range: RangeKey }) {
           description={
             map.nodes.length === 0
               ? "Enable a connector or deploy wayline-agent to populate the traffic map."
-              : view.noMatch
-                ? `Nothing matches “${search}”.`
+              : view.noMatch && threatsOnly && !search.trim()
+                ? "No nodes carry a threat verdict in this scope."
+                : view.noMatch
+                  ? `Nothing matches “${search}”.`
                 : "No nodes match the current scope and filters."
           }
         />

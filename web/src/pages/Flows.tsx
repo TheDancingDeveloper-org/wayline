@@ -1,11 +1,13 @@
 import { Badge, Button, EmptyState, Input, PageContainer, PageHeader, Tabs } from "@braedonsaunders/appkit-ui";
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, isDedup } from "../api";
 import { Async } from "../components/Async";
+import { ThreatBadge, decisionFor } from "../components/Threat";
 import { RangeSelect } from "../components/RangeSelect";
 import { bytes, num, time } from "../format";
 import { useLoad } from "../hooks";
-import type { DedupFlow, Direction, Entity, FlowEvent, RangeKey } from "../types";
+import type { DedupFlow, Direction, Entity, FlowEvent, RangeKey, SecurityDecision } from "../types";
 
 type DirFilter = "all" | Direction;
 const DIRS: DirFilter[] = ["all", "ingress", "egress", "east_west"];
@@ -15,14 +17,20 @@ export function entityByIp(entities: Entity[], ip: string): Entity | undefined {
   return entities.find((e) => e.labels?.ip === ip);
 }
 
-function Who({ ip, entities }: { ip: string; entities: Entity[] }) {
+function Who({ ip, entities, decisions }: { ip: string; entities: Entity[]; decisions: SecurityDecision[] }) {
   const e = entityByIp(entities, ip);
-  return e ? (
-    <span title={`${e.kind} · ${e.source ?? ""}`}>
-      {e.name} <span className="text-muted-foreground">({ip})</span>
+  const d = decisionFor(decisions, ip);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {e ? (
+        <span title={`${e.kind} · ${e.source ?? ""}`}>
+          {e.name} <span className="text-muted-foreground">({ip})</span>
+        </span>
+      ) : (
+        <span>{ip}</span>
+      )}
+      {d && <ThreatBadge action={d.action} source={d.source} title={`${d.action} · ${d.source}${d.reason ? ` · ${d.reason}` : ""}`} />}
     </span>
-  ) : (
-    <span>{ip}</span>
   );
 }
 
@@ -35,14 +43,18 @@ export function Flows() {
   const [range, setRange] = useState<RangeKey>("1h");
   const [dedup, setDedup] = useState(true);
   const [dir, setDir] = useState<DirFilter>("all");
-  const [query, setQuery] = useState("");
+  const [params] = useSearchParams();
+  const [query, setQuery] = useState(params.get("ip") ?? "");
+  const [flaggedOnly, setFlaggedOnly] = useState(false);
 
   const state = useLoad(
     async () => {
       const [flows, topo] = await Promise.all([api.flows(range, { dedup }), api.entities()]);
       // Merged flows drop the direction; fetch the raw view once to map it back.
       const raw = dedup ? await api.flows(range, { dedup: false }) : flows;
-      return { flows, raw, entities: topo.entities };
+      // Threat overlay is best effort: no security API just means no badges.
+      const sec = await api.security.decisions({ status: "active" }).catch(() => undefined);
+      return { flows, raw, entities: topo.entities, decisions: sec?.decisions ?? [] };
     },
     [range, dedup],
     30_000,
@@ -84,13 +96,17 @@ export function Flows() {
         >
           Deduplicated
         </Button>
+        <Button variant={flaggedOnly ? "default" : "outline"} aria-pressed={flaggedOnly} onClick={() => setFlaggedOnly((v) => !v)}>
+          Flagged only
+        </Button>
       </div>
       <Async state={state}>
-        {({ flows, entities }) => {
+        {({ flows, entities, decisions }) => {
           const q = query.trim().toLowerCase();
           const list = flows.flows as (FlowEvent | DedupFlow)[];
           const rows = list.filter((f) => {
             if (dir !== "all" && dirOf(f, rawDir) !== dir) return false;
+            if (flaggedOnly && !decisionFor(decisions, f.src_ip) && !decisionFor(decisions, f.dst_ip)) return false;
             if (!q) return true;
             const observers = "per_observer" in f ? f.observers : [f.observer];
             return (
@@ -133,11 +149,11 @@ export function Flows() {
                           <tr key={`${when}-${i}`} className="border-t align-top" data-testid="flow-row">
                             <td className="p-2 tabular-nums">{time(when)}</td>
                             <td className="p-2">
-                              <Who ip={f.src_ip} entities={entities} />
+                              <Who ip={f.src_ip} entities={entities} decisions={decisions} />
                               {f.src_port ? <span className="text-muted-foreground">:{f.src_port}</span> : null}
                             </td>
                             <td className="p-2">
-                              <Who ip={f.dst_ip} entities={entities} />
+                              <Who ip={f.dst_ip} entities={entities} decisions={decisions} />
                               {f.dst_port ? <span className="text-muted-foreground">:{f.dst_port}</span> : null}
                             </td>
                             <td className="p-2 uppercase">{f.protocol}</td>

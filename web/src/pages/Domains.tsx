@@ -1,14 +1,15 @@
-import { Badge, EmptyState, Input, PageContainer, PageHeader } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, EmptyState, Input, PageContainer, PageHeader } from "@braedonsaunders/appkit-ui";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { Async } from "../components/Async";
+import { ThreatBadge } from "../components/Threat";
 import { RangeSelect } from "../components/RangeSelect";
 import { RequestTraceDrawer } from "../components/RequestTraceDrawer";
 import { ago, num } from "../format";
 import { useLoad } from "../hooks";
-import type { DomainSummary, Entity, EntitiesResponse, RangeKey } from "../types";
+import type { DomainSummary, Entity, EntitiesResponse, RangeKey, SecurityIncident } from "../types";
 
 /** Declared hop chain for a domain: Domain -> Edge Proxy -> Upstream -> Landing. */
 export function declaredChain(host: string, topo: EntitiesResponse): Entity[] {
@@ -28,6 +29,11 @@ export function declaredChain(host: string, topo: EntitiesResponse): Entity[] {
   return chain;
 }
 
+/** Incidents that still matter (not dismissed or allowlisted) naming a domain. */
+export function incidentsFor(host: string, incidents: SecurityIncident[]): SecurityIncident[] {
+  return incidents.filter((i) => i.domains.includes(host) && i.status !== "dismissed" && i.status !== "allowlisted");
+}
+
 function Breakdown({ d }: { d: DomainSummary }) {
   return (
     <span className="flex gap-1 text-xs">
@@ -45,6 +51,7 @@ export function Domains() {
   const [filter, setFilter] = useState("");
   const [openHost, setOpenHost] = useState<string | null>(params.get("host"));
   const [traceId, setTraceId] = useState<string | null>(null);
+  const [flaggedOnly, setFlaggedOnly] = useState(false);
 
   const state = useLoad(
     async () => {
@@ -53,7 +60,12 @@ export function Domains() {
         api.entities(),
         api.traces(range),
       ]);
-      return { domains: domains.domains, topo, traces: traces.traces };
+      // Threat overlay is best effort: no security API just means no badges.
+      const [sec, decs] = await Promise.all([
+        api.security.incidents().catch(() => undefined),
+        api.security.decisions({ status: "active" }).catch(() => undefined),
+      ]);
+      return { domains: domains.domains, topo, traces: traces.traces, incidents: sec?.incidents ?? [], decisions: decs?.decisions ?? [] };
     },
     [range],
     30_000,
@@ -67,8 +79,10 @@ export function Domains() {
         actions={<RangeSelect value={range} onChange={setRange} />}
       />
       <Async state={state}>
-        {({ domains, topo, traces }) => {
-          const rows = domains.filter((d) => d.host.includes(filter.trim().toLowerCase()));
+        {({ domains, topo, traces, incidents, decisions }) => {
+          const rows = domains.filter(
+            (d) => d.host.includes(filter.trim().toLowerCase()) && (!flaggedOnly || incidentsFor(d.host, incidents).length > 0),
+          );
           return (
             <>
               <Input
@@ -78,12 +92,17 @@ export function Domains() {
                 onChange={(e) => setFilter(e.target.value)}
                 className="max-w-sm"
               />
+              <Button variant={flaggedOnly ? "default" : "outline"} className="w-fit" aria-pressed={flaggedOnly} onClick={() => setFlaggedOnly((v) => !v)}>
+                Flagged only
+              </Button>
               {rows.length === 0 ? (
                 <EmptyState title="No domains" description="No HTTP traffic matches in this range." />
               ) : (
                 <ul className="flex flex-col gap-2">
                   {rows.map((d) => {
                     const chain = declaredChain(d.host, topo);
+                    const flagged = incidentsFor(d.host, incidents);
+                    const blocked = new Set(flagged.map((i) => i.target).filter((t) => decisions.some((x) => x.target === t)));
                     return (
                       <li key={d.host} className="rounded-lg border" data-testid="domain-row">
                         <button
@@ -95,7 +114,15 @@ export function Domains() {
                           }}
                         >
                           <div>
-                            <div className="font-medium">{d.host}</div>
+                            <div className="flex flex-wrap items-center gap-2 font-medium">
+                              {d.host}
+                              {flagged.length > 0 && (
+                                <ThreatBadge
+                                  action={`${flagged.length} flagged`}
+                                  title={`Flagged sources: ${[...new Set(flagged.map((i) => i.target))].join(", ")}${blocked.size ? ` (${blocked.size} blocked)` : ""}`}
+                                />
+                              )}
+                            </div>
                             <div className="text-xs text-muted-foreground">
                               {num(d.requests)} requests · last seen {ago(d.last_seen)}
                             </div>

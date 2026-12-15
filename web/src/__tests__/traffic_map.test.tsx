@@ -16,6 +16,7 @@ import {
   viewOf,
   type ViewOptions,
 } from "../pages/TrafficMap";
+import { resetSecurityMock } from "../mock/security";
 import type { MapResponse } from "../types";
 
 function at(ui: React.ReactElement, path = "/map") {
@@ -40,6 +41,7 @@ const ready = async () => {
 
 beforeEach(() => {
   vi.stubEnv("MODE", "mock");
+  resetSecurityMock();
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -363,5 +365,94 @@ describe("Traffic Map page", () => {
     await ready();
     await userEvent.click(screen.getByRole("tab", { name: "15m" }));
     await waitFor(() => expect(spy).toHaveBeenCalledWith("15m"));
+  });
+});
+
+describe("threat overlay", () => {
+  const showAll = async () => {
+    await userEvent.click(screen.getByRole("radio", { name: new RegExp(`all ${mapResponse.nodes.length}`, "i") }));
+  };
+
+  it("viewOf spotlights flagged nodes and their route", () => {
+    const v = viewOf(mapResponse, opts({ threatsOnly: true }));
+    expect(v.nodes.map((n) => n.id)).toEqual(["ts-phone"]);
+    expect(v.noMatch).toBe(false);
+    const none = viewOf({ ...mapResponse, nodes: mapResponse.nodes.map(({ threat: _t, ...n }) => n) }, opts({ threatsOnly: true }));
+    expect(none.nodes).toEqual([]);
+    expect(none.noMatch).toBe(true);
+  });
+
+  it("marks a flagged node as error with a generic threat badge", async () => {
+    at(<TrafficMap />);
+    await ready();
+    await showAll();
+    const phone = await waitFor(() => nodeEl("ts-phone"));
+    expect(phone.dataset.status).toBe("error");
+    expect(phone.dataset.threat).toBe("true");
+    expect(within(phone).getByTestId("threat-badge")).toHaveTextContent("block");
+    expect(within(nodeEl("ts-laptop")).queryByTestId("threat-badge")).toBeNull();
+  });
+
+  it("filters to threats with the Threats pill", async () => {
+    at(<TrafficMap />);
+    await ready();
+    await showAll();
+    const pill = screen.getByRole("button", { name: "Threats only" });
+    expect(pill).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(pill);
+    expect(pill).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(nodeIds()).toEqual(["ts-phone"]));
+    await userEvent.click(pill);
+    await waitFor(() => expect(nodeIds().length).toBeGreaterThan(1));
+  });
+
+  it("shows a Security section in the drawer with source, safe link and a working Revoke", async () => {
+    at(<TrafficMap />);
+    await ready();
+    await showAll();
+    fireEvent.click(await waitFor(() => nodeEl("ts-phone")));
+    const d = within(await screen.findByRole("dialog"));
+    const sec = within(d.getByRole("region", { name: "Security" }));
+    expect(sec.getByText("intel-feed")).toBeInTheDocument();
+    expect(sec.getByText("listed-by-feed")).toBeInTheDocument();
+    expect(sec.getByRole("link", { name: /Threat details/ })).toHaveAttribute("href", "https://intel.example.test/ip/198.51.100.8");
+    expect(sec.getByRole("button", { name: "Allowlist" })).toBeInTheDocument();
+    await userEvent.click(await sec.findByRole("button", { name: "Revoke" }));
+    await waitFor(async () => {
+      const { decisions } = await apiModule.api.security.decisions({ status: "revoked" });
+      expect(decisions.map((x) => x.target)).toContain("198.51.100.8");
+    });
+  });
+
+  it("offers Block when the verdict has no decision, and Allowlist", async () => {
+    const m: MapResponse = structuredClone(mapResponse);
+    m.nodes.find((n) => n.id === "ts-phone")!.ips = ["198.51.100.99"];
+    vi.spyOn(apiModule.api, "map").mockResolvedValue(m);
+    at(<TrafficMap />);
+    await ready();
+    await showAll();
+    fireEvent.click(await waitFor(() => nodeEl("ts-phone")));
+    const sec = within(within(await screen.findByRole("dialog")).getByRole("region", { name: "Security" }));
+    await userEvent.click(await sec.findByRole("button", { name: "Block" }));
+    await waitFor(async () => {
+      const { decisions } = await apiModule.api.security.decisions({ status: "active" });
+      expect(decisions.map((x) => x.target)).toContain("198.51.100.99");
+    });
+  });
+
+  it("hides actions when no enforcer exists and refuses an unsafe threat URL", async () => {
+    resetSecurityMock({ enforcers: [] });
+    const m: MapResponse = structuredClone(mapResponse);
+    m.nodes.find((n) => n.id === "ts-phone")!.threat!.url = "javascript:alert(1)";
+    vi.spyOn(apiModule.api, "map").mockResolvedValue(m);
+    at(<TrafficMap />);
+    await ready();
+    await showAll();
+    fireEvent.click(await waitFor(() => nodeEl("ts-phone")));
+    const sec = within(within(await screen.findByRole("dialog")).getByRole("region", { name: "Security" }));
+    expect(sec.getByText("intel-feed")).toBeInTheDocument();
+    expect(sec.queryByRole("link")).toBeNull();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sec.queryByRole("button")).toBeNull();
   });
 });
