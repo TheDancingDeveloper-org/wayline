@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,8 +89,15 @@ type envelope[T any] struct {
 }
 
 type zone struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Account struct {
+		ID string `json:"id"`
+	} `json:"account"`
+}
+
+type account struct {
+	ID string `json:"id"`
 }
 
 type dnsRecord struct {
@@ -176,9 +185,13 @@ func (c *Connector) Fetch(ctx context.Context) (plugin.Topology, error) {
 	if err != nil {
 		return plugin.Topology{}, fmt.Errorf("cloudflare: list zones: %w", err)
 	}
+	var zoneAccounts []string
 	for _, z := range zones {
 		if len(c.zones) > 0 && !c.zones[common.NormalizeHost(z.Name)] {
 			continue
+		}
+		if z.Account.ID != "" && !slices.Contains(zoneAccounts, z.Account.ID) {
+			zoneAccounts = append(zoneAccounts, z.Account.ID)
 		}
 		recs, err := paged[dnsRecord](ctx, c.client, "/zones/"+url.PathEscape(z.ID)+"/dns_records")
 		if err != nil {
@@ -189,8 +202,21 @@ func (c *Connector) Fetch(ctx context.Context) (plugin.Topology, error) {
 		}
 	}
 	if c.accountID != "" {
-		if err := c.addTunnels(ctx, b); err != nil {
+		if err := c.addTunnelsFor(ctx, b, c.accountID); err != nil {
 			return plugin.Topology{}, err
+		}
+	} else {
+		// No account_id configured: discover it. Tunnel discovery is then
+		// best-effort, since a token with only Zone DNS Read cannot list tunnels.
+		for _, acct := range c.discoverAccounts(ctx, zoneAccounts) {
+			if err := c.addTunnelsFor(ctx, b, acct); err != nil {
+				if isAuthDenied(err) {
+					slog.Warn("cloudflare: skipping tunnel discovery; token lacks Cloudflare Tunnel: Read",
+						"connector", c.id, "account", acct, "error", err)
+					continue
+				}
+				return plugin.Topology{}, err
+			}
 		}
 	}
 	t := plugin.Topology{}
@@ -235,8 +261,34 @@ func (c *Connector) addRecord(b *builder, z zone, r dnsRecord) {
 
 func tunnelID(id string) string { return "cf-tunnel:" + strings.ToLower(id) }
 
-func (c *Connector) addTunnels(ctx context.Context, b *builder) error {
-	acct := "/accounts/" + url.PathEscape(c.accountID) + "/cfd_tunnel"
+// discoverAccounts returns the account IDs seen on the listed zones, or, when
+// no zone carries one, those returned by GET /accounts (best-effort).
+func (c *Connector) discoverAccounts(ctx context.Context, fromZones []string) []string {
+	if len(fromZones) > 0 {
+		return fromZones
+	}
+	accts, err := paged[account](ctx, c.client, "/accounts")
+	if err != nil {
+		slog.Warn("cloudflare: could not discover account id; skipping tunnels", "connector", c.id, "error", err)
+		return nil
+	}
+	var ids []string
+	for _, a := range accts {
+		if a.ID != "" && !slices.Contains(ids, a.ID) {
+			ids = append(ids, a.ID)
+		}
+	}
+	return ids
+}
+
+// isAuthDenied reports whether err is an HTTP 401 or 403.
+func isAuthDenied(err error) bool {
+	var se *common.StatusError
+	return errors.As(err, &se) && (se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden)
+}
+
+func (c *Connector) addTunnelsFor(ctx context.Context, b *builder, accountID string) error {
+	acct := "/accounts/" + url.PathEscape(accountID) + "/cfd_tunnel"
 	tunnels, err := paged[tunnel](ctx, c.client, acct+"?is_deleted=false")
 	if err != nil {
 		return fmt.Errorf("cloudflare: list tunnels: %w", err)
