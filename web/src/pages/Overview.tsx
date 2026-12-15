@@ -19,6 +19,12 @@ const EMPTY_TALKERS: TopTalker[] = [];
 
 const directionVariant = (d: string): "info" | "success" | "secondary" => (d === "ingress" ? "info" : d === "egress" ? "success" : "secondary");
 const directionLabel = (d: string): string => d.replace("_", "-");
+/** Short X-axis tick text: `HH:MM` up to 24h, `MMM D` for 7d. */
+export function axisTime(iso: string, range: RangeKey): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return range === "7d" ? d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) : d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit" });
+}
 const sumBy = <T,>(xs: T[], f: (x: T) => number): number => xs.reduce((n, x) => n + f(x), 0);
 
 function Empty({ children }: { children: string }) {
@@ -74,6 +80,7 @@ export function Overview() {
           const hot = openIncidents.filter((i) => i.severity === "critical" || i.severity === "high").length;
           const enforcerOk = security && (security.enforcers_total === 0 || security.enforcers_healthy === security.enforcers_total);
           const labels = series.map((p) => time(p.time));
+          const xLabels = series.map((p) => axisTime(p.time, range));
           const maxTalker = Math.max(1, ...talkers.map((t) => t.bytes));
           const maxDomain = Math.max(1, ...topDomains.map((d) => d.requests));
           return (
@@ -155,6 +162,7 @@ export function Overview() {
                     <SparkChart
                       title="L3/L4 throughput over time, ingress versus egress"
                       labels={labels}
+                      xLabels={xLabels}
                       format={bytes}
                       series={[
                         { label: "Ingress", color: "primary", values: series.map((p) => p.ingress_bytes) },
@@ -180,6 +188,7 @@ export function Overview() {
                     <SparkChart
                       title="L7 HTTP requests and 5xx errors over time"
                       labels={labels}
+                      xLabels={xLabels}
                       format={num}
                       series={[
                         { label: "Requests", color: "primary", values: series.map((p) => p.http_requests) },
