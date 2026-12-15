@@ -34,7 +34,80 @@ export interface Lane {
   tier: MapTier;
   label: string;
   x: number;
+  /** Total nodes in the tier, including any hidden behind the overflow control. */
   count: number;
+  /** Lane width: one node wide per sub-column. */
+  width: number;
+  subCols: number;
+  /** Nodes hidden behind `+N more`. */
+  hidden: number;
+  /** The lane can be expanded or collapsed (it has more than the default limit). */
+  collapsible: boolean;
+  expanded: boolean;
+  /** Y of the `+N more` footer, when `hidden > 0`. */
+  moreY: number;
+}
+
+/** Visible nodes per tier before the rest collapses behind `+N more`. */
+export const LANE_DEFAULT_LIMIT = 10;
+/** Rows per sub-column before a lane wraps into another sub-column. */
+export const MAX_ROWS_PER_COL = 10;
+export const MAX_SUBCOLS = 4;
+export const SUBCOL_GAP = 24;
+/** Height reserved for the `+N more` footer. */
+export const MORE_HEIGHT = 40;
+
+export interface LaneView {
+  nodes: MapNode[];
+  /** Hidden node count per tier (absent when nothing is hidden). */
+  hidden: Map<MapTier, number>;
+  /** Tiers holding more than the limit, so they can be expanded or collapsed. */
+  collapsible: Set<MapTier>;
+  expanded: ReadonlySet<MapTier>;
+}
+
+const threatRank = (n: MapNode) => (n.threat ? 1 : 0);
+const liveRank = (n: MapNode) => (n.host_metrics ? 1 : 0) + (n.vpn ? 1 : 0) + (n.active ? 1 : 0);
+
+/** Priority order: threats, then traffic load, then live host or VPN state, then id. */
+export const byPriority = (a: MapNode, b: MapNode): number =>
+  threatRank(b) - threatRank(a) || load(b) - load(a) || liveRank(b) - liveRank(a) || a.id.localeCompare(b.id);
+
+/**
+ * Caps each tier at `limit` nodes by priority. Pinned nodes (selected, on the
+ * selected route, search hits) and threat-carrying nodes are always kept, even
+ * past the limit. An expanded tier is shown whole.
+ */
+export function capLanes(
+  nodes: MapNode[],
+  opts: { expanded?: ReadonlySet<MapTier>; pinned?: ReadonlySet<string>; limit?: number } = {},
+): LaneView {
+  const limit = opts.limit ?? LANE_DEFAULT_LIMIT;
+  const expanded = opts.expanded ?? new Set<MapTier>();
+  const pinned = opts.pinned ?? new Set<string>();
+  const byTier = new Map<MapTier, MapNode[]>();
+  for (const n of nodes) byTier.set(n.tier, [...(byTier.get(n.tier) ?? []), n]);
+  const out: MapNode[] = [];
+  const hidden = new Map<MapTier, number>();
+  const collapsible = new Set<MapTier>();
+  for (const [tier, list] of byTier) {
+    if (list.length <= limit) {
+      out.push(...list);
+      continue;
+    }
+    collapsible.add(tier);
+    if (expanded.has(tier)) {
+      out.push(...list);
+      continue;
+    }
+    const must = list.filter((n) => pinned.has(n.id) || n.threat);
+    const mustIds = new Set(must.map((n) => n.id));
+    const rest = [...list].filter((n) => !mustIds.has(n.id)).sort(byPriority);
+    const keep = [...must, ...rest.slice(0, Math.max(0, limit - must.length))];
+    out.push(...keep);
+    if (list.length > keep.length) hidden.set(tier, list.length - keep.length);
+  }
+  return { nodes: out, hidden, collapsible, expanded };
 }
 
 export interface Layout {
@@ -50,7 +123,7 @@ const SWEEPS = 4;
  * by the mean row of its neighbours to cut crossings, with traffic load and
  * then id as tie-breaks so the busiest paths sit at the top.
  */
-export function layoutMap(nodes: MapNode[], edges: MapEdge[]): Layout {
+export function layoutMap(nodes: MapNode[], edges: MapEdge[], lanes?: Pick<LaneView, "hidden" | "collapsible" | "expanded">): Layout {
   const columns: MapNode[][] = TIERS.map(() => []);
   for (const n of nodes) columns[tierIndex(n.tier)]!.push(n);
   const byLoad = (a: MapNode, b: MapNode) => load(b) - load(a) || a.id.localeCompare(b.id);
@@ -90,17 +163,39 @@ export function layoutMap(nodes: MapNode[], edges: MapEdge[]): Layout {
   }
 
   const positions = new Map<string, Placed>();
-  const lanes: Lane[] = [];
-  let col = 0;
+  const laneList: Lane[] = [];
+  let x = 0;
   TIERS.forEach((t, ci) => {
     const c = columns[ci]!;
     if (c.length === 0) return;
-    const x = col * (NODE_WIDTH + COLUMN_GAP);
-    lanes.push({ tier: t.id, label: t.label, x, count: c.length });
-    c.forEach((n, i) => positions.set(n.id, { id: n.id, x, y: HEADER_HEIGHT + i * (NODE_HEIGHT + ROW_GAP) }));
-    col++;
+    // Wrap a long lane into sub-columns, filled top to bottom in column order.
+    const subCols = Math.min(MAX_SUBCOLS, Math.ceil(c.length / MAX_ROWS_PER_COL));
+    const rows = Math.ceil(c.length / subCols);
+    const width = subCols * NODE_WIDTH + (subCols - 1) * SUBCOL_GAP;
+    const hidden = lanes?.hidden.get(t.id) ?? 0;
+    c.forEach((n, i) => {
+      const sub = Math.floor(i / rows);
+      positions.set(n.id, {
+        id: n.id,
+        x: x + sub * (NODE_WIDTH + SUBCOL_GAP),
+        y: HEADER_HEIGHT + (i % rows) * (NODE_HEIGHT + ROW_GAP),
+      });
+    });
+    laneList.push({
+      tier: t.id,
+      label: t.label,
+      x,
+      count: c.length + hidden,
+      width,
+      subCols,
+      hidden,
+      collapsible: lanes?.collapsible.has(t.id) ?? false,
+      expanded: lanes?.expanded.has(t.id) ?? false,
+      moreY: HEADER_HEIGHT + rows * (NODE_HEIGHT + ROW_GAP),
+    });
+    x += width + COLUMN_GAP;
   });
-  return { positions, lanes };
+  return { positions, lanes: laneList };
 }
 
 export type RouteDirection = "both" | "up" | "down";

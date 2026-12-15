@@ -530,13 +530,10 @@ func BuildMap(ctx context.Context, st MapReader, r plugin.TimeRange) (MapRespons
 		if e.Observed {
 			touched[e.From], touched[e.To] = true, true
 		}
-		if e.Declared {
-			touched[e.From], touched[e.To] = true, true
-		}
 		out.Edges = append(out.Edges, *e)
 	}
 	for _, n := range b.nodes {
-		n.Active = n.Metrics.any() || touched[n.ID] || (n.HostMetrics != nil && n.HostMetrics.isLive())
+		n.Active = n.Metrics.any() || touched[n.ID] || (n.HostMetrics != nil && n.HostMetrics.isLive()) || n.Threat != nil
 		slices.Sort(n.IPs)
 		out.Nodes = append(out.Nodes, *n)
 		out.Summary.TotalNodes++
