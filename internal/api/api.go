@@ -85,6 +85,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/ingest/flows", ingest(http.HandlerFunc(s.ingestFlows)))
 	mux.Handle("POST /api/v1/ingest/http", ingest(http.HandlerFunc(s.ingestHTTP)))
 	mux.Handle("POST /api/v1/ingest/metrics", ingest(http.HandlerFunc(s.ingestMetrics)))
+	mux.Handle("POST /api/v1/plugins/register", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.registerPlugin)))
 	mux.Handle("POST /api/v1/agents/heartbeat", s.requireScoped(plugin.TokenAgent)(http.HandlerFunc(s.heartbeat)))
 
 	// Every other /api/ path is a JSON 404 that still demands auth first,
