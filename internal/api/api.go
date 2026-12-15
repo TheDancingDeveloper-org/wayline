@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TheDancingDeveloper-org/wayline/internal/config"
+	"github.com/TheDancingDeveloper-org/wayline/internal/correlator"
 	"github.com/TheDancingDeveloper-org/wayline/internal/model"
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
 )
@@ -72,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/domains", op(http.HandlerFunc(s.domains)))
 	mux.Handle("GET /api/v1/flows", op(http.HandlerFunc(s.flows)))
 	mux.Handle("GET /api/v1/http", op(http.HandlerFunc(s.httpEvents)))
+	mux.Handle("GET /api/v1/traces", op(http.HandlerFunc(s.traces)))
 	mux.Handle("GET /api/v1/hosts", op(http.HandlerFunc(s.hosts)))
 	mux.Handle("GET /api/v1/plugins", op(http.HandlerFunc(s.plugins)))
 	mux.Handle("GET /api/v1/anomalies", op(http.HandlerFunc(s.anomalies)))
@@ -241,12 +243,26 @@ func (s *Server) flows(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	dedup := false
+	if v := r.URL.Query().Get("dedup"); v != "" {
+		if dedup, err = strconv.ParseBool(v); err != nil {
+			writeError(w, http.StatusBadRequest, "dedup must be a boolean")
+			return
+		}
+	}
 	fs, err := s.store.QueryFlows(r.Context(), plugin.FlowQuery{TimeRange: tr, IP: r.URL.Query().Get("ip"), Limit: limitParam(r)})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"flows": fs})
+	if !dedup {
+		writeJSON(w, http.StatusOK, map[string]any{"flows": fs})
+		return
+	}
+	// The estate view merges flows seen by several observers; the
+	// per-observer views stay in each flow and in the totals.
+	ds := correlator.DeduplicateFlows(fs, correlator.DefaultDedupBucket)
+	writeJSON(w, http.StatusOK, map[string]any{"flows": ds, "observer_totals": correlator.ObserverTotals(ds)})
 }
 
 func (s *Server) httpEvents(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +277,46 @@ func (s *Server) httpEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": es})
+}
+
+// traces stitches HTTP events in the time range into end-to-end request
+// traces. Filters: host, since/from/to, limit (on traces returned).
+func (s *Server) traces(w http.ResponseWriter, r *http.Request) {
+	tr, err := s.timeRange(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Read events without a host filter: an internal hop may log a
+	// different Host than the public name. Filter whole traces after.
+	es, err := s.store.QueryHTTP(r.Context(), plugin.HTTPQuery{TimeRange: tr, Limit: maxBatch})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	topo, err := correlator.LoadTopology(r.Context(), s.store)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ts, err := correlator.StitchTraces(r.Context(), s.store, topo, es, correlator.StitchOptions{})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	host := strings.ToLower(r.URL.Query().Get("host"))
+	limit := limitParam(r)
+	if limit <= 0 || limit > 1000 {
+		limit = 1000
+	}
+	out := make([]plugin.RequestTrace, 0, min(len(ts), limit))
+	// Newest first.
+	for i := len(ts) - 1; i >= 0 && len(out) < limit; i-- {
+		if host == "" || strings.EqualFold(ts[i].Host, host) {
+			out = append(out, ts[i])
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"traces": out})
 }
 
 func (s *Server) hosts(w http.ResponseWriter, r *http.Request) {
