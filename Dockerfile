@@ -20,7 +20,7 @@ COPY web/ ./
 RUN pnpm build
 
 # ---- go-base: module download shared by both binaries ----------------------
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-base
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-base
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
