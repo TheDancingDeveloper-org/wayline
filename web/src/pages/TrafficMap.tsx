@@ -1,4 +1,4 @@
-import { Badge, Button, Drawer, EmptyState, Input, PageHeader } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Drawer, EmptyState, Input, PageContainer, PageHeader } from "@braedonsaunders/appkit-ui";
 import {
   Background,
   BackgroundVariant,
@@ -12,8 +12,8 @@ import {
   type Edge,
   type Node,
 } from "@xyflow/react";
-import { ExternalLink, Maximize2, Search, ShieldAlert, ShieldCheck } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ExternalLink, Maximize2, Move, Search, ShieldAlert, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { Async } from "../components/Async";
 import { safeHttpUrl } from "../components/EntityAnnotations";
@@ -431,10 +431,18 @@ interface CanvasProps {
   selection: Selection;
   onSelect: (s: Selection) => void;
   fitKey: string;
+  /** Pan-first by default: nodes only move when the operator turns Arrange on. */
+  arrange: boolean;
 }
 
-function Canvas({ view, selection, onSelect, fitKey }: CanvasProps) {
+function Canvas({ view, selection, onSelect, fitKey, arrange }: CanvasProps) {
   const [hover, setHover] = useState<Selection>(null);
+  // Touch taps emit emulated mouseenter events that never get a mouseleave, which
+  // would leave a route stuck dimmed on iOS Safari. Hover only follows a real mouse.
+  const touching = useRef(false);
+  const hoverTo = (s: Selection) => {
+    if (!touching.current) setHover(s);
+  };
   const flow = useReactFlow();
   const layout = useMemo(() => layoutMap(view.nodes, view.edges), [view]);
   const focus = hover ?? selection;
@@ -505,7 +513,15 @@ function Canvas({ view, selection, onSelect, fitKey }: CanvasProps) {
   }, [fitKey, flow]);
 
   return (
-    <div className="wayline-map relative h-[calc(100vh-14rem)] min-h-[520px] w-full overflow-hidden rounded-xl border border-[rgb(var(--ch-border))] bg-[rgb(var(--ch-bg))]" data-testid="map-canvas">
+    <div
+      className="wayline-map relative h-[62dvh] min-h-[380px] w-full overflow-hidden rounded-xl border border-[rgb(var(--ch-border))] bg-[rgb(var(--ch-bg))] md:h-[calc(100dvh-14rem)] md:min-h-[520px]"
+      data-testid="map-canvas"
+      data-arrange={arrange}
+      onPointerDownCapture={(e) => {
+        touching.current = e.pointerType !== "mouse";
+        if (touching.current) setHover(null);
+      }}
+    >
       <ReactFlow
         nodes={nodes}
         edges={edges as Edge[]}
@@ -516,6 +532,12 @@ function Canvas({ view, selection, onSelect, fitKey }: CanvasProps) {
         minZoom={0.15}
         maxZoom={2}
         nodesConnectable={false}
+        nodesDraggable={arrange}
+        panOnDrag
+        zoomOnPinch
+        zoomOnScroll
+        zoomOnDoubleClick
+        preventScrolling
         elementsSelectable
         onlyRenderVisibleElements={false}
         proOptions={{ hideAttribution: false }}
@@ -531,17 +553,28 @@ function Canvas({ view, selection, onSelect, fitKey }: CanvasProps) {
             return next;
           });
         }}
-        onNodeClick={(_, n) => !n.id.startsWith("lane:") && onSelect({ kind: "node", id: n.id })}
-        onEdgeClick={(_, e) => onSelect({ kind: "edge", id: e.id })}
-        onNodeMouseEnter={(_, n) => !n.id.startsWith("lane:") && setHover({ kind: "node", id: n.id })}
+        onNodeClick={(_, n) => {
+          if (n.id.startsWith("lane:")) return;
+          if (touching.current) setHover(null);
+          onSelect({ kind: "node", id: n.id });
+        }}
+        onEdgeClick={(_, e) => {
+          if (touching.current) setHover(null);
+          onSelect({ kind: "edge", id: e.id });
+        }}
+        onNodeMouseEnter={(_, n) => !n.id.startsWith("lane:") && hoverTo({ kind: "node", id: n.id })}
         onNodeMouseLeave={() => setHover(null)}
-        onEdgeMouseEnter={(_, e) => setHover({ kind: "edge", id: e.id })}
+        onEdgeMouseEnter={(_, e) => hoverTo({ kind: "edge", id: e.id })}
         onEdgeMouseLeave={() => setHover(null)}
-        onPaneClick={() => onSelect(null)}
+        onPaneClick={() => {
+          setHover(null);
+          onSelect(null);
+        }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} />
         <Controls showInteractive={false} position="bottom-left" />
         <MiniMap
+          className="hidden md:block"
           pannable
           zoomable
           position="bottom-right"
@@ -568,6 +601,15 @@ function FitButton({ onFit }: { onFit: () => void }) {
   );
 }
 
+function ArrangeButton({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  return (
+    <Button size="sm" variant={on ? "default" : "outline"} aria-pressed={on} onClick={onToggle} title="Drag nodes to reposition them. Off: dragging pans the map.">
+      <Move size={14} aria-hidden />
+      <span className="ml-1">Arrange</span>
+    </Button>
+  );
+}
+
 function MapView({ map, range }: { map: MapResponse; range: RangeKey }) {
   const [scope, setScope] = useState<Scope>(map.summary.active_nodes > 0 ? "active" : "all");
   const [search, setSearch] = useState("");
@@ -575,6 +617,9 @@ function MapView({ map, range }: { map: MapResponse; range: RangeKey }) {
   const [hiddenTiers, setHiddenTiers] = useState<ReadonlySet<MapTier>>(new Set());
   const [selection, setSelection] = useState<Selection>(null);
   const [fitNonce, setFitNonce] = useState(0);
+  const [arrange, setArrange] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const activeFilters = hiddenLayers.size + hiddenTiers.size;
   const flow = useReactFlow();
 
   const view = useMemo(() => viewOf(map, { scope, search, hiddenLayers, hiddenTiers }), [map, scope, search, hiddenLayers, hiddenTiers]);
@@ -625,10 +670,27 @@ function MapView({ map, range }: { map: MapResponse; range: RangeKey }) {
           ))}
         </div>
         <div className="ml-auto flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="md:hidden"
+            aria-expanded={filtersOpen}
+            aria-controls="map-filters"
+            onClick={() => setFiltersOpen((o) => !o)}
+          >
+            <SlidersHorizontal size={14} aria-hidden />
+            <span className="ml-1">Filters</span>
+            {activeFilters > 0 && (
+              <span className="ml-1 rounded-full bg-[rgb(var(--ch-primary))] px-1.5 text-xs text-[rgb(var(--ch-primary-fg))]" data-testid="filter-count">
+                {activeFilters}
+              </span>
+            )}
+          </Button>
+          <ArrangeButton on={arrange} onToggle={() => setArrange((a) => !a)} />
           <FitButton onFit={() => setFitNonce((n) => n + 1)} />
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div id="map-filters" data-open={filtersOpen} className={`${filtersOpen ? "flex" : "hidden"} flex-wrap items-center gap-2 md:flex`}>
         <div className="flex flex-wrap gap-1" role="group" aria-label="Edge layers">
           {LAYERS.map((l) => (
             <Pill key={l.id} pressed={!hiddenLayers.has(l.id)} onClick={() => setHiddenLayers(toggle(hiddenLayers, l.id))}>
@@ -657,7 +719,7 @@ function MapView({ map, range }: { map: MapResponse; range: RangeKey }) {
           }
         />
       ) : (
-        <Canvas view={view} selection={selection} onSelect={setSelection} fitKey={fitKey} />
+        <Canvas view={view} selection={selection} onSelect={setSelection} fitKey={fitKey} arrange={arrange} />
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Legend />
@@ -684,7 +746,7 @@ export function TrafficMap() {
   const [range, setRange] = useState<RangeKey>("24h");
   const state = useLoad(() => api.map(range), [range], 30_000);
   return (
-    <div className="flex flex-col gap-4 p-6">
+    <PageContainer className="flex flex-col gap-4">
       <PageHeader
         title="Traffic Map"
         description="Internet to Cloudflare domains, edge proxies and tunnels, hosts and LAN workloads, with live request and flow load"
@@ -697,6 +759,6 @@ export function TrafficMap() {
           </ReactFlowProvider>
         )}
       </Async>
-    </div>
+    </PageContainer>
   );
 }

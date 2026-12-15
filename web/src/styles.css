@@ -93,3 +93,36 @@
     animation: none;
   }
 }
+
+/* Page scroll: AppShell's <main> is overflow-hidden, so PageContainer's .app-scroll
+   is the scroller. Keep touch scrolling smooth and stop it chaining to the shell. */
+.app-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+/* Touch: the canvas owns every gesture (1-finger pan, 2-finger pinch) so the browser
+   never scrolls or bounces under it; outside the canvas the page scrolls normally. */
+.wayline-map {
+  overscroll-behavior: none;
+}
+.wayline-map .react-flow,
+.wayline-map .react-flow__renderer,
+.wayline-map .react-flow__pane,
+.wayline-map .react-flow__node {
+  touch-action: none;
+}
+/* Pan-first: nodes are not draggable, so show the pointer (selectable), not grab. */
+.wayline-map .react-flow__node:not(.draggable).selectable {
+  cursor: pointer;
+}
+.wayline-map .react-flow__minimap {
+  touch-action: none;
+}
+/* Comfortable tap targets on phones. */
+@media (max-width: 767px), (pointer: coarse) {
+  .wayline-map .react-flow__controls-button {
+    width: 36px;
+    height: 36px;
+  }
+}

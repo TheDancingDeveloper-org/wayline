@@ -1,4 +1,4 @@
-import { Badge, Button, EmptyState, Input, PageHeader, Tabs } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, EmptyState, Input, PageContainer, PageHeader, Tabs } from "@braedonsaunders/appkit-ui";
 import { useMemo, useState } from "react";
 import { api, isDedup } from "../api";
 import { Async } from "../components/Async";
@@ -58,7 +58,7 @@ export function Flows() {
   }, [state.data]);
 
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <PageContainer className="flex flex-col gap-6">
       <PageHeader
         title="Flows"
         description="L3/L4 traffic seen by every observer"
@@ -171,6 +171,6 @@ export function Flows() {
           );
         }}
       </Async>
-    </div>
+    </PageContainer>
   );
 }
