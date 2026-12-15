@@ -7,16 +7,37 @@ import { ago, bytes, num, pct } from "../format";
 import { useLoad } from "../hooks";
 import type { Entity, HostSummary } from "../types";
 
+// Entity kinds emitted by the built-in connectors and the agent
+// (internal/connectors/common). External plugins may add others; those show
+// under "All" and are labelled by their own kind.
 const KIND_LABEL: Record<string, string> = {
-  all: "All",
-  tailscale_peer: "Tailscale peers",
-  lan_device: "LAN devices",
+  host: "Hosts & Tailscale",
+  device: "LAN devices",
   domain: "Domains",
   tunnel: "Tunnels",
+  proxy: "Proxies",
+  upstream: "Upstreams",
+  address: "Addresses",
 };
+const TABS = [
+  { value: "all", label: "All" },
+  ...["host", "device", "domain", "tunnel", "proxy"].map((value) => ({ value, label: KIND_LABEL[value]! })),
+];
+
+/** Only http(s) URLs from an untrusted agent payload may become links. */
+export function safeHttpUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function HostCard({ h }: { h: HostSummary }) {
   const m = h.latest;
+  const netdataHref = safeHttpUrl(m.netdata_url);
   const memPct = m.mem_total_bytes > 0 ? (m.mem_used_bytes / m.mem_total_bytes) * 100 : 0;
   return (
     <div className="flex flex-col gap-3 rounded-lg border p-4" data-testid="host-card">
@@ -25,9 +46,9 @@ export function HostCard({ h }: { h: HostSummary }) {
         {m.netdata_detected ? (
           <Badge variant="success">
             Netdata
-            {m.netdata_url && (
+            {netdataHref && (
               <a
-                href={m.netdata_url}
+                href={netdataHref}
                 target="_blank"
                 rel="noreferrer noopener"
                 aria-label={`Open Netdata for ${m.host}`}
@@ -74,8 +95,6 @@ export function HostCard({ h }: { h: HostSummary }) {
   );
 }
 
-const DEVICE_KINDS = ["tailscale_peer", "lan_device", "domain", "tunnel"];
-
 export function Hosts() {
   const [kind, setKind] = useState("all");
   const state = useLoad(
@@ -92,9 +111,7 @@ export function Hosts() {
       <PageHeader title="Hosts & Devices" description="Agent hosts, tailnet peers and LAN devices" />
       <Async state={state}>
         {({ hosts, entities }) => {
-          const list: Entity[] = entities.filter((e) =>
-            kind === "all" ? DEVICE_KINDS.includes(e.kind) : e.kind === kind,
-          );
+          const list: Entity[] = entities.filter((e) => kind === "all" || e.kind === kind);
           return (
             <>
               <section aria-label="Managed hosts" className="flex flex-col gap-3">
@@ -112,7 +129,7 @@ export function Hosts() {
               <section aria-label="Discovered entities" className="flex flex-col gap-3">
                 <h2 className="text-sm font-medium text-muted-foreground">Discovered entities</h2>
                 <Tabs
-                  tabs={Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label }))}
+                  tabs={TABS}
                   value={kind}
                   onValueChange={setKind}
                 />
