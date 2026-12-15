@@ -18,7 +18,7 @@ jobs:
   go:
     runs-on: [rust-unpriv]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Decide
@@ -51,7 +51,7 @@ jobs:
   web:
     runs-on: ci-small
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Decide
