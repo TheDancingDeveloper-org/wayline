@@ -322,11 +322,44 @@ func outboundIndex(flows []plugin.FlowEvent, from, to time.Time) map[flowKey]map
 	return idx
 }
 
+// natPortMin is the lowest port a FreeBSD/Windows/Linux NAT or client picks
+// as a source port.
+const natPortMin = 1024
+
+// Probe-size limits. A scan probe is a bare SYN/UDP datagram of tens of bytes;
+// a flow above either limit is data transfer, not a probe.
+const (
+	maxProbeFlowBytes   = 8192
+	maxProbeBytesPerPkt = 256
+)
+
+// servicePorts are remote server ports above 1024 that commonly answer
+// outbound connections.
+var servicePorts = map[int]bool{1194: true, 3478: true, 8080: true, 8443: true, 51820: true}
+
+// isServicePort reports whether p is a well-known or common server port.
+func isServicePort(p int) bool {
+	return (p > 0 && p <= natPortMin) || servicePorts[p]
+}
+
+// isBulkFlow reports whether f carries too much data to be a scan probe.
+func isBulkFlow(f plugin.FlowEvent) bool {
+	if f.Bytes > maxProbeFlowBytes {
+		return true
+	}
+	return f.Packets > 0 && f.Bytes/f.Packets > maxProbeBytesPerPkt
+}
+
 // isReturnFlow reports whether an inbound flow answers a connection our side
 // opened: it reverses an outbound flow of the same window, or it is addressed
 // to an ephemeral client port from a non-ephemeral (or unreported) source port.
 func isReturnFlow(f plugin.FlowEvent, out map[flowKey]map[int]bool) bool {
 	if f.DstPort >= ephemeralPortMin && f.SrcPort < ephemeralPortMin {
+		return true
+	}
+	// FreeBSD pf (OPNsense) draws NAT source ports from 1024..65535, so a
+	// server's reply can land below the Linux ephemeral range.
+	if f.DstPort >= natPortMin && isServicePort(f.SrcPort) {
 		return true
 	}
 	ports := out[flowKey{remote: normIP(f.SrcIP), local: normIP(f.DstIP), localPort: f.DstPort}]
@@ -344,7 +377,7 @@ func DetectPortScans(r plugin.SecurityRule, flows []plugin.FlowEvent, from, to t
 		if !inWindow(f.Time, from, to) || f.DstPort <= 0 || f.Direction == model.DirectionEgress || !IsExternal(f.SrcIP) || IsExternal(f.DstIP) {
 			continue
 		}
-		if isReturnFlow(f, out) {
+		if isBulkFlow(f) || isReturnFlow(f, out) {
 			continue
 		}
 		ip, _, err := plugin.ParseTarget(f.SrcIP)
