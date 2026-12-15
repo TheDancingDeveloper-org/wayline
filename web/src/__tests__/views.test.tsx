@@ -1,0 +1,207 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App, NAV } from "../App";
+import { getToken } from "../api";
+import { declaredChain } from "../pages/Domains";
+import { Domains } from "../pages/Domains";
+import { Flows } from "../pages/Flows";
+import { Hosts } from "../pages/Hosts";
+import { Overview } from "../pages/Overview";
+import { Plugins } from "../pages/Plugins";
+import { entities as topo } from "../mock/fixtures";
+
+function at(ui: React.ReactElement, path = "/") {
+  return render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>);
+}
+
+beforeEach(() => {
+  vi.stubEnv("MODE", "mock");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+describe("shell", () => {
+  it("groups navigation as Observe / Traffic / Estate / System and renders the active view", async () => {
+    expect(NAV.map((g) => g.label)).toEqual(["Observe", "Traffic", "Estate", "System"]);
+    at(<App />, "/flows");
+    expect((await screen.findAllByText("Flows")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Domains & Ingress").length).toBeGreaterThan(0);
+    expect(screen.getByText("Mock data")).toBeInTheDocument();
+  });
+});
+
+describe("Overview", () => {
+  it("shows KPIs, top domains and anomalies, and re-queries on range change", async () => {
+    at(<Overview />);
+    expect(await screen.findByText("Flow traffic")).toBeInTheDocument();
+    expect(screen.getByText("HTTP requests")).toBeInTheDocument();
+    expect(screen.getByText(/Netdata on 2 of 3/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "app.example.test" })).toBeInTheDocument();
+    expect(screen.getByText(/CNAME target tunnel no longer exists/)).toBeInTheDocument(); // anomaly
+    expect(screen.getByText(/req\/s/)).toBeInTheDocument();
+    const before = screen.getByText(/flows · avg/).textContent;
+    await userEvent.click(screen.getByRole("tab", { name: "7d" }));
+    await waitFor(() => expect(screen.getByText(/flows · avg/).textContent).not.toBe(before));
+  });
+});
+
+describe("Domains & Request Trace drawer", () => {
+  it("lists domains with status breakdown and the declared hop chain", async () => {
+    at(<Domains />);
+    const rows = await screen.findAllByTestId("domain-row");
+    expect(rows).toHaveLength(3);
+    const route = within(rows[0]!).getByLabelText("Route for app.example.test");
+    expect(route.textContent).toMatch(/app\.example\.test.*edge-tunnel.*edge-caddy.*app-01/);
+    expect(within(rows[0]!).getByText(/5xx 30/)).toBeInTheDocument();
+  });
+
+  it("filters by name", async () => {
+    at(<Domains />);
+    await screen.findAllByTestId("domain-row");
+    await userEvent.type(screen.getByLabelText("Filter domains"), "blog");
+    expect(screen.getAllByTestId("domain-row")).toHaveLength(1);
+  });
+
+  it("opens the drawer with a hop-by-hop timeline and switches traces", async () => {
+    at(<Domains />);
+    await userEvent.click(await screen.findByRole("button", { name: /blog\.example\.test/ }));
+    const hops = await screen.findAllByTestId("trace-hop");
+    expect(hops).toHaveLength(3);
+    expect(hops[0]).toHaveTextContent("CF-Ray");
+    expect(hops[2]).toHaveTextContent("heuristic");
+    expect(hops[2]).toHaveTextContent("backend");
+  });
+
+  it("shows several traces for a busy domain and opens the selected one", async () => {
+    at(<Domains />);
+    await userEvent.click(await screen.findByRole("button", { name: /app\.example\.test/ }));
+    expect(await screen.findAllByTestId("trace-hop")).toHaveLength(3);
+    await userEvent.click(screen.getByRole("tab", { name: "/login" }));
+    const hops = screen.getAllByTestId("trace-hop");
+    expect(hops).toHaveLength(2);
+    expect(hops[0]).toHaveTextContent("502");
+  });
+
+  it("declaredChain follows declared edges and stops at unknown domains", () => {
+    expect(declaredChain("blog.example.test", topo).map((e) => e.name)).toEqual([
+      "blog.example.test",
+      "edge-caddy",
+      "app-01",
+    ]);
+    expect(declaredChain("nope.example.test", topo)).toEqual([]);
+  });
+});
+
+describe("Flows", () => {
+  it("defaults to deduplicated flows with multi-observer badges and per-observer bytes", async () => {
+    at(<Flows />);
+    const rows = await screen.findAllByTestId("flow-row");
+    expect(rows).toHaveLength(5); // 7 raw flows, two pairs merged
+    expect(screen.getAllByText("2 observers").length).toBe(2);
+    expect(screen.getByLabelText("Observer totals")).toHaveTextContent("opnsense");
+    expect(screen.getByRole("button", { name: "Deduplicated" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("shows every raw flow when dedup is off", async () => {
+    at(<Flows />);
+    await screen.findAllByTestId("flow-row");
+    await userEvent.click(screen.getByRole("button", { name: "Deduplicated" }));
+    await waitFor(() => expect(screen.getAllByTestId("flow-row")).toHaveLength(7));
+    expect(screen.queryByText("2 observers")).not.toBeInTheDocument();
+  });
+
+  it("filters by direction and by IP/observer search, and names known entities", async () => {
+    at(<Flows />);
+    await screen.findAllByTestId("flow-row");
+    await userEvent.click(screen.getByRole("tab", { name: "egress" }));
+    await waitFor(() => expect(screen.getAllByTestId("flow-row")).toHaveLength(2));
+    await userEvent.click(screen.getByRole("tab", { name: "all" }));
+    await userEvent.type(screen.getByLabelText("Search IP or observer"), "app-01");
+    await waitFor(() => expect(screen.getAllByTestId("flow-row")).toHaveLength(1));
+    expect(screen.getAllByText(/app-01/).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Hosts & Devices", () => {
+  it("shows the Netdata badge and link vs the /proc fallback, with metrics", async () => {
+    at(<Hosts />);
+    const cards = await screen.findAllByTestId("host-card");
+    expect(cards).toHaveLength(3);
+    const edge = cards.find((c) => within(c).queryByText("edge-01"))!;
+    expect(within(edge).getByText("Netdata")).toBeInTheDocument();
+    expect(within(edge).getByRole("link", { name: /Open Netdata for edge-01/ })).toHaveAttribute(
+      "href",
+      "http://203.0.113.10:19999",
+    );
+    expect(edge).toHaveTextContent("Conntrack");
+    expect(edge).toHaveTextContent("1,840");
+    const nas = cards.find((c) => within(c).queryByText("nas-01"))!;
+    expect(within(nas).getByText("/proc")).toBeInTheDocument();
+    expect(within(nas).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("filters discovered entities by kind", async () => {
+    at(<Hosts />);
+    await screen.findAllByTestId("entity-row");
+    expect(screen.getAllByTestId("entity-row")).toHaveLength(8); // peers, devices, domains, tunnel
+    await userEvent.click(screen.getByRole("tab", { name: "Tailscale peers" }));
+    expect(screen.getAllByTestId("entity-row")).toHaveLength(2);
+    await userEvent.click(screen.getByRole("tab", { name: "LAN devices" }));
+    expect(screen.getAllByTestId("entity-row")).toHaveLength(2);
+  });
+});
+
+describe("Plugins & Agents", () => {
+  it("shows connector state, the agent fleet, external plugins and redacted config", async () => {
+    at(<Plugins />);
+    const conns = await screen.findAllByTestId("connector");
+    expect(conns).toHaveLength(6);
+    expect(within(conns.find((c) => c.textContent?.includes("netdata"))!).getByText("disabled")).toBeInTheDocument();
+    expect(within(conns.find((c) => c.textContent?.includes("cloudflare"))!).getByText("enabled")).toBeInTheDocument();
+    const agents = screen.getAllByTestId("agent-row");
+    expect(agents).toHaveLength(3);
+    expect(agents[2]).toHaveTextContent("not detected");
+    expect(screen.getByText("billing-enricher")).toBeInTheDocument();
+    expect(screen.getAllByText(/\[redacted\]/).length).toBeGreaterThan(0);
+  });
+});
+
+describe("401 handling (real API client)", () => {
+  it("prompts for an operator token, keeps it in sessionStorage and retries with a bearer header", async () => {
+    vi.stubEnv("MODE", "test");
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string>)?.Authorization;
+      if (auth !== "Bearer s3cret") return new Response("{}", { status: 401 });
+      return new Response(JSON.stringify({ hosts: [] }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    // Hosts also needs /entities; answer by path.
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const auth = (init?.headers as Record<string, string>)?.Authorization;
+      if (auth !== "Bearer s3cret") return new Response("{}", { status: 401 });
+      return new Response(JSON.stringify(url.includes("entities") ? { entities: [], edges: [] } : { hosts: [] }), {
+        status: 200,
+      });
+    });
+
+    at(<Hosts />);
+    const input = await screen.findByLabelText("Operator token");
+    expect(screen.getByText(/Operator token required/)).toBeInTheDocument();
+    await userEvent.type(input, "s3cret");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("No agent hosts")).toBeInTheDocument();
+    expect(getToken()).toBe("s3cret");
+    expect(localStorage.getItem("wayline.operatorToken")).toBeNull();
+  });
+
+  it("surfaces non-auth errors with a retry", async () => {
+    vi.stubEnv("MODE", "test");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "internal error" }), { status: 500 })));
+    at(<Hosts />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("internal error");
+  });
+});

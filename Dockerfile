@@ -1,0 +1,68 @@
+# syntax=docker/dockerfile:1
+#
+# Multi-arch images for Wayline. Build and push both architectures with:
+#
+#   docker buildx build --platform linux/amd64,linux/arm64 --target server -t REGISTRY/wayline-server:TAG --push .
+#   docker buildx build --platform linux/amd64,linux/arm64 --target agent  -t REGISTRY/wayline-agent:TAG  --push .
+#
+# The web and Go stages always run on the build host's own architecture
+# (BUILDPLATFORM) and cross-compile, so arm64 images need no emulation.
+
+ARG GO_VERSION=1.26
+ARG NODE_VERSION=22
+
+# ---- web-build: React UI -> internal/web/dist ------------------------------
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS web-build
+RUN corepack enable && corepack prepare pnpm@10 --activate
+WORKDIR /src/web
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
+COPY web/ ./
+# vite.config.ts writes to ../internal/web/dist.
+RUN pnpm build
+
+# ---- go-base: module download shared by both binaries ----------------------
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS go-base
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+
+# ---- server: Go binary with the UI embedded --------------------------------
+FROM go-base AS server-build
+ARG TARGETOS
+ARG TARGETARCH
+COPY --from=web-build /src/internal/web/dist/ ./internal/web/dist/
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w" -o /out/wayline-server ./cmd/wayline-server
+# Writable data directory owned by the distroless nonroot uid.
+RUN mkdir -p /out/data
+
+FROM gcr.io/distroless/static-debian12:nonroot AS server
+COPY --from=server-build /out/wayline-server /usr/local/bin/wayline-server
+COPY --from=server-build --chown=65532:65532 /out/data /data
+USER 65532:65532
+WORKDIR /data
+EXPOSE 8470
+VOLUME ["/data"]
+ENTRYPOINT ["/usr/local/bin/wayline-server"]
+CMD ["-config", "/etc/wayline/server.yaml"]
+
+# ---- agent: static host agent ----------------------------------------------
+FROM go-base AS agent-build
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=dev
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/wayline-agent ./cmd/wayline-agent
+RUN mkdir -p /out/spool
+
+FROM gcr.io/distroless/static-debian12:nonroot AS agent
+COPY --from=agent-build /out/wayline-agent /usr/local/bin/wayline-agent
+COPY --from=agent-build --chown=65532:65532 /out/spool /var/lib/wayline-agent/spool
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/wayline-agent"]
+CMD ["-config", "/etc/wayline/agent.yaml"]

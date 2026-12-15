@@ -1,0 +1,24 @@
+# Example only: adapt the class, host and TLS to your cluster. Wayline's read
+# API needs the operator token (or a trusted authenticating proxy in front),
+# but prefer to keep it off the public internet.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wayline
+  namespace: wayline
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [wayline.example.test]
+      secretName: wayline-tls
+  rules:
+    - host: wayline.example.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: wayline-server
+                port:
+                  name: http
