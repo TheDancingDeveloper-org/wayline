@@ -74,7 +74,7 @@ export const inActiveScope = (n: MapNode) => n.active || n.host_metrics !== unde
 export function matchesSearch(n: MapNode, q: string): boolean {
   const s = q.trim().toLowerCase();
   if (!s) return true;
-  const hay = [n.id, n.name, n.kind, n.source ?? "", ...n.ips, n.labels.hostname ?? "", n.labels.fqdn ?? ""];
+  const hay = [n.id, n.name, n.hostname ?? "", n.kind, n.source ?? "", ...n.ips, n.labels.hostname ?? "", n.labels.fqdn ?? ""];
   return hay.some((h) => h.toLowerCase().includes(s));
 }
 
@@ -395,6 +395,11 @@ function NodeDetail({ map, node, range, onJump }: { map: MapResponse; node: MapN
       </div>
       {node.threat && <SecuritySection node={node} />}
       <MetricGrid m={node.metrics} range={range} />
+      {node.hostname && (
+        <p className="text-sm text-muted-foreground" data-testid="node-ptr">
+          Reverse DNS: <span className="text-foreground">{node.hostname}</span>
+        </p>
+      )}
       {node.ips.length > 0 && (
         <section aria-label="Bound IPs" className="flex flex-col gap-1">
           <h3 className="text-sm font-medium">Bound IPs</h3>

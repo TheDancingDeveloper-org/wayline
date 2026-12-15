@@ -91,8 +91,8 @@ function NodeCard({ data, selected }: NodeProps<MapFlowNode>) {
           <Icon size={14} aria-hidden />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-semibold leading-tight" title={n.name}>
-            {n.name}
+          <span className="block truncate text-sm font-semibold leading-tight" title={n.hostname ? `${n.hostname} (${n.name})` : n.name}>
+            {n.hostname || n.name}
           </span>
           <span className="block truncate text-[11px] leading-tight text-[rgb(var(--ch-fg-muted))]">
             {n.kind}

@@ -81,6 +81,8 @@ export interface MapNode {
   zone_id?: string;
   tier: MapTier;
   ips: string[];
+  /** Reverse-DNS name for an address node that has no richer name. */
+  hostname?: string;
   labels: Record<string, string>;
   metrics: MapMetrics;
   host_metrics?: MapHostMetrics;
@@ -175,6 +177,8 @@ export interface TopTalker {
   name?: string;
   kind?: string;
   ip: string;
+  /** Reverse-DNS name, present only when no entity name is known. */
+  hostname?: string;
   direction: Direction | string;
   bytes: number;
   flows: number;
@@ -189,6 +193,8 @@ export interface TalkerTarget {
   name?: string;
   kind?: string;
   ip: string;
+  /** Reverse-DNS name, present only when no entity name is known. */
+  hostname?: string;
   bytes: number;
   flows: number;
 }
@@ -236,6 +242,9 @@ export interface FlowEvent {
   observer: string;
   src_ip: string;
   dst_ip: string;
+  /** Reverse-DNS names, absent for addresses discovery already names. */
+  src_host?: string;
+  dst_host?: string;
   src_port?: number;
   dst_port?: number;
   protocol: string;
@@ -257,6 +266,8 @@ export interface DedupFlow {
   bucket: string;
   src_ip: string;
   dst_ip: string;
+  src_host?: string;
+  dst_host?: string;
   src_port?: number;
   dst_port?: number;
   protocol: string;
@@ -420,6 +431,8 @@ export interface SecurityIncident {
   severity: Severity;
   source: string;
   target: string;
+  /** Reverse-DNS name when the target is a single address. */
+  target_host?: string;
   status: IncidentStatus;
   summary: string;
   note?: string;
@@ -447,6 +460,8 @@ export interface EnforcementReceipt {
 export interface SecurityDecision {
   id: string;
   target: string;
+  /** Reverse-DNS name when the target is a single address. */
+  target_host?: string;
   scope: "ip" | "cidr";
   action: DecisionAction;
   source: string;
@@ -469,6 +484,8 @@ export interface SecurityDecision {
 export interface AllowlistEntry {
   id: string;
   cidr: string;
+  /** Reverse-DNS name when the entry is a single address. */
+  host?: string;
   comment?: string;
   /** "operator" entries can be removed; "config" entries are protected. */
   source: string;
