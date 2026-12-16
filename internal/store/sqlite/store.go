@@ -30,6 +30,16 @@ type Store struct {
 	partitions map[string]bool
 	now        func() time.Time
 	estateNets []netip.Prefix
+
+	// cacheMu guards the read caches over the current bindings and estate
+	// addresses. cacheGen is bumped on every invalidation so a read that raced
+	// a write never stores stale data.
+	cacheMu       sync.RWMutex
+	cacheGen      uint64
+	bindingsCache []plugin.AddressBinding
+	bindingsValid bool
+	estateCache   map[string]bool
+	estateValid   bool
 }
 
 var (
@@ -54,6 +64,8 @@ func dsn(path string, readOnly bool) string {
 	q.Add("_pragma", "foreign_keys(ON)")
 	q.Add("_pragma", "synchronous(NORMAL)")
 	if readOnly {
+		q.Add("_pragma", "cache_size(-64000)")
+		q.Add("_pragma", "temp_store(MEMORY)")
 		q.Add("_pragma", "query_only(1)")
 	} else {
 		q.Add("_txlock", "immediate")
@@ -86,7 +98,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 		_ = w.Close()
 		return nil, fmt.Errorf("sqlite: open reader: %w", err)
 	}
-	r.SetMaxOpenConns(4)
+	r.SetMaxOpenConns(8)
 	s.r = r
 	if err := s.loadPartitions(ctx); err != nil {
 		_ = s.Close()
@@ -354,6 +366,26 @@ CREATE TABLE IF NOT EXISTS external_security_rules (
 	// 6: lets the current-binding window reads walk one (entity, ip) at a time.
 	`
 CREATE INDEX IF NOT EXISTS address_bindings_entity_ip ON address_bindings (entity_id, ip, last_seen DESC);
+`,
+	// 7: the latest binding per (entity, ip), so current-binding reads skip the history.
+	`
+CREATE TABLE current_address_bindings (
+	entity_id TEXT NOT NULL,
+	ip TEXT NOT NULL,
+	mac TEXT NOT NULL DEFAULT '',
+	hostname TEXT NOT NULL DEFAULT '',
+	iface TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL,
+	priority INTEGER NOT NULL DEFAULT 0,
+	first_seen INTEGER NOT NULL,
+	last_seen INTEGER NOT NULL,
+	PRIMARY KEY (entity_id, ip)
+);
+INSERT INTO current_address_bindings (entity_id, ip, mac, hostname, iface, source, priority, first_seen, last_seen)
+SELECT entity_id, ip, mac, hostname, iface, source, priority, first_seen, last_seen
+FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY entity_id, ip ORDER BY last_seen DESC, priority DESC, id DESC) AS rn
+	FROM address_bindings)
+WHERE rn = 1;
 `,
 }
 

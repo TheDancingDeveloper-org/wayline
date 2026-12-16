@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -95,7 +96,8 @@ func (s *Store) ListPlugins(ctx context.Context) ([]plugin.PluginRecord, error) 
 // Overview summarises r from the 1h rollups and the topology tables.
 func (s *Store) Overview(ctx context.Context, r plugin.TimeRange) (plugin.OverviewSummary, error) {
 	o := plugin.OverviewSummary{Since: r.From.UTC(), Until: r.To.UTC()}
-	res, from, to := viewBuckets(r)
+	dres, dfrom, dto := viewBuckets(r)
+	res, from, to := overviewBuckets(r)
 	queries := []struct {
 		q    string
 		args []any
@@ -105,11 +107,9 @@ func (s *Store) Overview(ctx context.Context, r plugin.TimeRange) (plugin.Overvi
 		{`SELECT COUNT(*) FROM agents`, nil, []any{&o.Agents}},
 		{`SELECT COUNT(*) FROM plugins`, nil, []any{&o.Plugins}},
 		{`SELECT COUNT(*) FROM anomalies`, nil, []any{&o.Anomalies}},
-		{`SELECT COUNT(DISTINCT host), COALESCE(SUM(requests), 0), COALESCE(SUM(status_5xx), 0)
-			FROM http_rollup_` + res + ` WHERE bucket >= ? AND bucket < ?`, []any{from, to},
-			[]any{&o.Domains, &o.HTTPRequests, &o.HTTPErrors}},
-		{`SELECT COALESCE(SUM(flows), 0), COALESCE(SUM(bytes), 0) FROM flows_rollup_` + res + ` WHERE bucket >= ? AND bucket < ?`,
-			[]any{from, to}, []any{&o.FlowCount, &o.FlowBytes}},
+		// Domains uses the same rollup as the Domains view so the two agree.
+		{`SELECT COUNT(DISTINCT host) FROM http_rollup_` + dres + ` WHERE bucket >= ? AND bucket < ?`,
+			[]any{dfrom, dto}, []any{&o.Domains}},
 	}
 	for _, q := range queries {
 		if err := s.r.QueryRowContext(ctx, q.q, q.args...).Scan(q.dst...); err != nil {
@@ -130,6 +130,16 @@ func viewBuckets(r plugin.TimeRange) (res string, from, to int64) {
 		return "1m", r.From.UTC().Truncate(time.Minute).Unix(), r.To.Unix()
 	}
 	return "1h", r.From.UTC().Truncate(time.Hour).Unix(), r.To.Unix()
+}
+
+// overviewBuckets is viewBuckets for the overview, which reads the 1h rollups
+// whenever its series step is an hour or more, so a 24h view scans 60x fewer
+// rows.
+func overviewBuckets(r plugin.TimeRange) (res string, from, to int64) {
+	if seriesStep(r.To.Sub(r.From)) >= time.Hour {
+		return "1h", r.From.UTC().Truncate(time.Hour).Unix(), r.To.Unix()
+	}
+	return viewBuckets(r)
 }
 
 // Domains aggregates HTTP rollups in r per host, busiest first.
@@ -269,17 +279,22 @@ type estate struct {
 }
 
 // loadEstate reads the estate-owned addresses from the current bindings and
-// the configured networks.
+// the configured networks. The address set is cached until the next
+// UpsertBindings or UpsertEntities; each caller gets its own copy.
 func (s *Store) loadEstate(ctx context.Context) (*estate, error) {
-	e := &estate{addrs: map[string]bool{}, nets: s.estateNets}
+	s.cacheMu.RLock()
+	if s.estateValid {
+		e := &estate{addrs: maps.Clone(s.estateCache), nets: s.estateNets}
+		s.cacheMu.RUnlock()
+		return e, nil
+	}
+	gen := s.cacheGen
+	s.cacheMu.RUnlock()
+
+	addrs := map[string]bool{}
 	rows, err := s.r.QueryContext(ctx, `SELECT b.ip, b.source, en.kind, en.source
-		FROM (
-			SELECT entity_id, ip, source,
-				ROW_NUMBER() OVER (PARTITION BY entity_id, ip ORDER BY last_seen DESC, priority DESC, id DESC) AS rn
-			FROM address_bindings
-		) b
-		JOIN entities en ON en.id = b.entity_id
-		WHERE b.rn = 1`)
+		FROM current_address_bindings b
+		JOIN entities en ON en.id = b.entity_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -293,10 +308,18 @@ func (s *Store) loadEstate(ctx context.Context) (*estate, error) {
 			continue
 		}
 		if a, err := netip.ParseAddr(ip); err == nil {
-			e.addrs[a.Unmap().String()] = true
+			addrs[a.Unmap().String()] = true
 		}
 	}
-	return e, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.cacheMu.Lock()
+	if s.cacheGen == gen {
+		s.estateCache, s.estateValid = maps.Clone(addrs), true
+	}
+	s.cacheMu.Unlock()
+	return &estate{addrs: addrs, nets: s.estateNets}, nil
 }
 
 // ours reports whether ip is on our side of the edge.
@@ -401,6 +424,8 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 			_ = rows.Close()
 			return err
 		}
+		o.FlowCount += flows
+		o.FlowBytes += bytes
 		dir := est.direction(src, dst)
 		p := at(bucket)
 		if p != nil {
@@ -458,6 +483,7 @@ func (s *Store) overviewDetail(ctx context.Context, o *plugin.OverviewSummary, r
 	if err != nil {
 		return err
 	}
+	o.HTTPRequests, o.HTTPErrors = requests, st.S5xx
 	if requests > 0 {
 		st.AvgDurationMS = float64(dur) / float64(requests)
 	}
