@@ -12,21 +12,23 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { DashboardMetricCard } from "@braedonsaunders/appkit-dashboard/primitives";
-import { AlertTriangle, ChevronDown, ChevronRight, ExternalLink, Gavel, Info, Lock, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { AlertTriangle, ExternalLink, Gavel, Info, Lock, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { Async } from "../components/Async";
 import { safeHttpUrl } from "../components/EntityAnnotations";
 import { bySeverityThenRecent, Impacted, isMultiDomain, SeverityBadges } from "../components/Impact";
 import { HostIp } from "../components/HostIp";
+import { EnforcerCards, ExternalRules, When } from "../components/RulesPanel";
 import { ttlLeft } from "../components/Threat";
-import { ago, num } from "../format";
+import { dateTime, num } from "../format";
 import { useLoad } from "../hooks";
 import type {
   AllowlistEntry,
   EnforcerStatus,
   EnforcementReceipt,
+  IncidentActionName,
   IncidentStatus,
   RuleMode,
   SecurityDecision,
@@ -34,10 +36,12 @@ import type {
   AutoBlockSeverity,
   SecurityOverview,
   ExternalSecurityRule,
+  SecurityPolicy,
   SecurityRule,
 } from "../types";
 
 type TabKey = "incidents" | "decisions" | "rules" | "allowlist";
+const TAB_KEYS: readonly TabKey[] = ["incidents", "decisions", "rules", "allowlist"];
 /** Permanent decisions (ttl_sec 0) never lapse; only a revoke or allowlist lifts them. */
 const PERMANENT = 0;
 const TTL_CHOICES = [
@@ -84,7 +88,15 @@ function ExtLink({ url }: { url?: string }) {
 
 /** How long a decision lasts: a countdown, or the Permanent badge when it has no expiry. */
 function Lifetime({ d }: { d: SecurityDecision }) {
-  if (d.status !== "active") return <>{d.revoked_at ? `revoked ${ago(d.revoked_at)}` : d.status}</>;
+  if (d.status !== "active")
+    return d.revoked_at ? (
+      <span className="inline-flex flex-col leading-tight">
+        <span>revoked</span>
+        <When iso={d.revoked_at} />
+      </span>
+    ) : (
+      <>{d.status}</>
+    );
   if (!d.expires_at) {
     return (
       <Badge variant="destructive" title="No auto-unblock: stays in force until revoked or allowlisted">
@@ -95,7 +107,12 @@ function Lifetime({ d }: { d: SecurityDecision }) {
       </Badge>
     );
   }
-  return <>{ttlLeft(d.expires_at)}</>;
+  return (
+    <span className="inline-flex flex-col leading-tight">
+      <span>{ttlLeft(d.expires_at)}</span>
+      <span className="text-xs text-muted-foreground">{dateTime(d.expires_at)}</span>
+    </span>
+  );
 }
 
 function Receipts({ d }: { d: SecurityDecision }) {
@@ -156,10 +173,10 @@ function IncidentDrawer({
               ["Hits", num(inc.hit_count)],
               ["Domains", num(inc.domains.length)],
               ["Hosts / Edges", num(inc.hosts?.length ?? 0)],
-              ["First seen", ago(inc.first_seen)],
-              ["Last seen", ago(inc.last_seen)],
+              ["First seen", <When key="f" iso={inc.first_seen} className="flex flex-col font-semibold" />],
+              ["Last seen", <When key="l" iso={inc.last_seen} className="flex flex-col font-semibold" />],
             ].map(([k, v]) => (
-              <div key={k} className="rounded-lg border p-2">
+              <div key={k as string} className="rounded-lg border p-2">
                 <dt className="text-xs text-muted-foreground">{k}</dt>
                 <dd className="font-semibold tabular-nums">{v}</dd>
               </div>
@@ -210,17 +227,20 @@ function IncidentDrawer({
 }
 
 function IncidentActions({ inc, act, onDone, compact = false }: { inc: SecurityIncident; act: Actions; onDone?: () => void; compact?: boolean }) {
-  const run = (fn: () => Promise<unknown>, ok: string) => void act.run(fn, ok).then((good) => good && onDone?.());
+  const run = (fn: () => Promise<unknown>, ok: string, edit?: Edit<never>) => void act.run(fn, ok, edit as Edit<unknown>).then((good) => good && onDone?.());
+  const block = (ttl: number, label: string) => run(() => act.blockIncident(inc, ttl), `Blocked ${inc.target} ${label}`, incidentEdit(inc, "approve") as Edit<never>);
+  const dismiss = () => run(() => api.security.incidentAction(inc.id, { action: "dismiss" }), "Incident dismissed", incidentEdit(inc, "dismiss") as Edit<never>);
+  const allow = () => run(() => api.security.incidentAction(inc.id, { action: "allowlist" }), `${inc.target} allowlisted`, incidentEdit(inc, "allowlist") as Edit<never>);
   if (compact) {
     return (
       <span className="inline-flex items-center gap-1" role="group" aria-label={`Actions for ${inc.target}`}>
-        <Button size="sm" aria-label={`Block ${inc.target} permanently`} title="Block permanently: stays blocked until you revoke it. Open the incident for timed blocks." onClick={() => run(() => act.blockIncident(inc, PERMANENT), `Blocked ${inc.target} permanently`)}>
+        <Button size="sm" aria-label={`Block ${inc.target} permanently`} title="Block permanently: stays blocked until you revoke it. Open the incident for timed blocks." onClick={() => block(PERMANENT, "permanently")}>
           Block
         </Button>
-        <Button size="sm" variant="outline" aria-label={`Dismiss ${inc.target}`} onClick={() => run(() => api.security.incidentAction(inc.id, { action: "dismiss" }), "Incident dismissed")}>
+        <Button size="sm" variant="outline" aria-label={`Dismiss ${inc.target}`} onClick={dismiss}>
           Dismiss
         </Button>
-        <Button size="sm" variant="outline" aria-label={`Allow ${inc.target}`} title="Allowlist this address" onClick={() => run(() => api.security.incidentAction(inc.id, { action: "allowlist" }), `${inc.target} allowlisted`)}>
+        <Button size="sm" variant="outline" aria-label={`Allow ${inc.target}`} title="Allowlist this address" onClick={allow}>
           Allow
         </Button>
       </span>
@@ -228,22 +248,22 @@ function IncidentActions({ inc, act, onDone, compact = false }: { inc: SecurityI
   }
   return (
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Actions for ${inc.target}`}>
-      <Button size="sm" aria-label={`Block ${inc.target} permanently`} title="No auto-unblock: stays blocked until you revoke it" onClick={() => run(() => act.blockIncident(inc, PERMANENT), `Blocked ${inc.target} permanently`)}>
+      <Button size="sm" aria-label={`Block ${inc.target} permanently`} title="No auto-unblock: stays blocked until you revoke it" onClick={() => block(PERMANENT, "permanently")}>
         <Lock size={13} aria-hidden />
         <span className="ml-1">Block · Permanent</span>
       </Button>
       <span className="flex items-center gap-1" role="group" aria-label="Timed block">
         <span className="text-xs text-muted-foreground">or for</span>
         {TTL_CHOICES.map((t) => (
-          <Button key={t.label} size="sm" variant="outline" aria-label={`Block ${inc.target} for ${t.label}`} onClick={() => run(() => act.blockIncident(inc, t.sec), `Blocked ${inc.target} for ${t.label}`)}>
+          <Button key={t.label} size="sm" variant="outline" aria-label={`Block ${inc.target} for ${t.label}`} onClick={() => block(t.sec, `for ${t.label}`)}>
             {t.label}
           </Button>
         ))}
       </span>
-      <Button size="sm" variant="outline" onClick={() => run(() => api.security.incidentAction(inc.id, { action: "dismiss" }), "Incident dismissed")}>
+      <Button size="sm" variant="outline" onClick={dismiss}>
         Dismiss
       </Button>
-      <Button size="sm" variant="outline" onClick={() => run(() => api.security.incidentAction(inc.id, { action: "allowlist" }), `${inc.target} allowlisted`)}>
+      <Button size="sm" variant="outline" onClick={allow}>
         Allowlist
       </Button>
     </div>
@@ -277,9 +297,24 @@ function ImpactSummary({ incidents, autoUnblock }: { incidents: SecurityIncident
   );
 }
 
-function IncidentsTab({ incidents, act, autoUnblock }: { incidents: SecurityIncident[]; act: Actions; autoUnblock?: boolean }) {
-  const [filter, setFilter] = useState<IncidentFilter>("open");
-  const [query, setQuery] = useState("");
+function IncidentsTab({
+  incidents,
+  act,
+  autoUnblock,
+  initialQuery = "",
+  initialFilter = "open",
+}: {
+  incidents: SecurityIncident[];
+  act: Actions;
+  autoUnblock?: boolean;
+  initialQuery?: string;
+  initialFilter?: IncidentFilter;
+}) {
+  const [filter, setFilter] = useState<IncidentFilter>(initialFilter);
+  const [query, setQuery] = useState(initialQuery);
+  // A link that changes the URL while this tab is mounted re-applies its filters.
+  useEffect(() => setFilter(initialFilter), [initialFilter]);
+  useEffect(() => setQuery(initialQuery), [initialQuery]);
   const [openId, setOpenId] = useState<string | null>(null);
   const q = query.trim().toLowerCase();
   const rows = incidents
@@ -362,7 +397,9 @@ function IncidentsTab({ incidents, act, autoUnblock }: { incidents: SecurityInci
                     {i.summary}
                   </td>
                   <td className={`${TD} text-right tabular-nums`}>{num(i.hit_count)}</td>
-                  <td className={`${TD} text-xs text-muted-foreground`}>{ago(i.last_seen)}</td>
+                  <td className={`${TD} text-xs`}>
+                    <When iso={i.last_seen} />
+                  </td>
                   <td className={TD} onClick={stop}>
                     {i.status === "open" && <IncidentActions inc={i} act={act} compact />}
                   </td>
@@ -379,7 +416,7 @@ function IncidentsTab({ incidents, act, autoUnblock }: { incidents: SecurityInci
 
 // ---------------------------------------------------------------- decisions
 
-function BlockDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+function BlockDialog({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: (d: SecurityDecision) => void }) {
   const [target, setTarget] = useState("");
   const [action, setAction] = useState<"block" | "challenge">("block");
   const [ttl, setTtl] = useState(PERMANENT);
@@ -394,11 +431,11 @@ function BlockDialog({ open, onClose, onDone }: { open: boolean; onClose: () => 
     setBusy(true);
     setError(undefined);
     try {
-      await api.security.createDecision({ target: target.trim(), action, ttl_sec: ttl, reason: reason.trim() || undefined });
+      const created = await api.security.createDecision({ target: target.trim(), action, ttl_sec: ttl, reason: reason.trim() || undefined });
       toast.success(`${action === "block" ? "Blocked" : "Challenging"} ${target.trim()}`);
       setTarget("");
       setReason("");
-      onDone();
+      onDone(created);
       onClose();
     } catch (e) {
       // A 409 is the safety gate refusing; its message says why.
@@ -471,7 +508,7 @@ function BlockDialog({ open, onClose, onDone }: { open: boolean; onClose: () => 
   );
 }
 
-function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[]; act: Actions; reload: () => void }) {
+function DecisionsTab({ decisions, act, onCreated }: { decisions: SecurityDecision[]; act: Actions; onCreated: (d: SecurityDecision) => void }) {
   const [activeOnly, setActiveOnly] = useState(true);
   const [dialog, setDialog] = useState(false);
   const rows = decisions
@@ -504,7 +541,8 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
               <Th>Source</Th>
               <Th>Impacted</Th>
               <Th>Reason</Th>
-              <Th>Expires</Th>
+              <Th>Created</Th>
+              <Th>Expires / Revoked</Th>
               <Th>Enforcers</Th>
               <Th />
             </tr>
@@ -535,7 +573,10 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
                 <td className={`${TD} max-w-[240px] truncate text-muted-foreground`} title={[d.category, d.reason].filter(Boolean).join(" · ")}>
                   {d.category && <Badge variant="outline">{d.category}</Badge>} {d.reason}
                 </td>
-                <td className={`${TD} tabular-nums`} title={d.expires_at ?? "Permanent: no auto-unblock"}>
+                <td className={`${TD} text-xs`}>
+                  <When iso={d.created_at} />
+                </td>
+                <td className={`${TD} tabular-nums`} title={d.revoked_at ?? d.expires_at ?? "Permanent: no auto-unblock"}>
                   <Lifetime d={d} />
                 </td>
                 <td className={TD}>
@@ -543,7 +584,7 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
                 </td>
                 <td className={`${TD} text-right`}>
                   {d.status === "active" && (
-                    <Button size="sm" variant="outline" aria-label={`Revoke ${d.target}`} onClick={() => void act.run(() => api.security.revokeDecision(d.id), `Revoked ${d.target}`)}>
+                    <Button size="sm" variant="outline" aria-label={`Revoke ${d.target}`} onClick={() => void act.run(() => api.security.revokeDecision(d.id), `Revoked ${d.target}`, revokeEdit(d))}>
                       Revoke
                     </Button>
                   )}
@@ -553,7 +594,7 @@ function DecisionsTab({ decisions, act, reload }: { decisions: SecurityDecision[
           </tbody>
         </Table>
       )}
-      <BlockDialog open={dialog} onClose={() => setDialog(false)} onDone={reload} />
+      <BlockDialog open={dialog} onClose={() => setDialog(false)} onDone={onCreated} />
     </div>
   );
 }
@@ -570,91 +611,24 @@ const RULE_TTLS = [
 const ruleTtls = (current: number) =>
   current === PERMANENT || RULE_TTLS.some((t) => t.sec === current) ? RULE_TTLS : [...RULE_TTLS, { label: `${Math.round(current / 60)}m`, sec: current }];
 
-/** Group rules by source, then by collection. Everything shown comes from the data. */
-function groupExternal(rules: ExternalSecurityRule[]) {
-  const sources = new Map<string, Map<string, ExternalSecurityRule[]>>();
-  for (const r of rules) {
-    const cols = sources.get(r.source) ?? new Map<string, ExternalSecurityRule[]>();
-    const key = r.collection || "ungrouped";
-    cols.set(key, [...(cols.get(key) ?? []), r]);
-    sources.set(r.source, cols);
-  }
-  return [...sources.entries()].sort(([a], [b]) => a.localeCompare(b));
-}
-
-function ExternalCollection({ source, name, rules }: { source: string; name: string; rules: ExternalSecurityRule[] }) {
-  const [open, setOpen] = useState(false);
-  const header = rules.find((r) => r.category === "collection");
-  const items = rules.filter((r) => r.category !== "collection");
-  const enabled = items.filter((r) => r.enabled).length;
-  const panel = `rules-${source}-${name}`.replace(/[^A-Za-z0-9_-]/g, "_");
-  return (
-    <li className="rounded-md border" data-testid="external-collection">
-      <button
-        type="button"
-        className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm"
-        aria-expanded={open}
-        aria-controls={panel}
-        onClick={() => setOpen((o) => !o)}
-      >
-        {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
-        <span className="font-medium">{name}</span>
-        <Badge variant={header ? (header.enabled ? "success" : "default") : "success"}>{header && !header.enabled ? "disabled" : "enabled"}</Badge>
-        <span className="text-xs text-muted-foreground">
-          {enabled} enabled {enabled === 1 ? "scenario" : "scenarios"}
-        </span>
-        {header?.description && <span className="truncate text-xs text-muted-foreground">{header.description}</span>}
-      </button>
-      {open && (
-        <ul id={panel} className="border-t px-2 py-1">
-          {items.length === 0 && <li className="py-0.5 text-xs text-muted-foreground">No scenarios listed.</li>}
-          {items.map((r) => (
-            <li key={r.id} className="flex items-baseline gap-2 py-0.5 text-xs" data-testid="external-rule">
-              <span className="font-mono">{r.name}</span>
-              {!r.enabled && <Badge variant="default">disabled</Badge>}
-              {r.description && <span className="text-muted-foreground">{r.description}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-    </li>
-  );
-}
-
-function ExternalRules({ rules }: { rules: ExternalSecurityRule[] }) {
-  if (rules.length === 0) return null;
-  return (
-    <section className="flex flex-col gap-3" aria-label="External plugin rules">
-      <h2 className="text-base font-semibold">External plugin rules</h2>
-      <p className="text-sm text-muted-foreground">Reported by plugins and read-only here; change them in the system that owns them.</p>
-      {groupExternal(rules).map(([source, cols]) => (
-        <div key={source} className="flex flex-col gap-1" data-testid="external-source">
-          <h3 className="text-sm font-medium">{source}</h3>
-          <ul className="flex flex-col gap-1">
-            {[...cols.entries()]
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([name, rs]) => (
-                <ExternalCollection key={name} source={source} name={name} rules={rs} />
-              ))}
-          </ul>
-        </div>
-      ))}
-    </section>
-  );
-}
-
 function RulesTab({ rules, externalRules, detectorEnabled, enforcers, tripped, act }: { rules: SecurityRule[]; externalRules: ExternalSecurityRule[]; detectorEnabled: boolean; enforcers: EnforcerStatus[]; tripped: string[]; act: Actions }) {
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-8">
+      <EnforcerCards enforcers={enforcers} />
       <section className="flex flex-col gap-2" aria-label="Detection rules">
-        <h2 className="text-base font-semibold">Detection rules</h2>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2 className="text-base font-semibold">Built-in detection rules</h2>
+          <span className="text-xs text-muted-foreground tabular-nums">{num(rules.length)} rules</span>
+          <Badge variant={detectorEnabled ? "success" : "default"}>{detectorEnabled ? "detector on" : "detector off"}</Badge>
+        </div>
         {!detectorEnabled && <p className="text-sm text-muted-foreground">The built-in detector is switched off; rules below apply when it is enabled.</p>}
         <Table label="Rules">
           <thead>
             <tr>
               <Th>Rule</Th>
               <Th>Trigger</Th>
-              <Th>On match</Th>
+              <Th>Action</Th>
+              <Th>Duration</Th>
               <Th>Mode</Th>
               <Th>Enabled</Th>
             </tr>
@@ -662,8 +636,8 @@ function RulesTab({ rules, externalRules, detectorEnabled, enforcers, tripped, a
           <tbody>
             {rules.map((r) => (
               <tr key={r.id} className="border-t" data-testid="rule-row">
-                <td className="px-2 py-1.5 align-middle">
-                  <div className="flex flex-wrap items-center gap-1 font-medium">
+                <td className="min-w-56 px-3 py-2.5 align-middle">
+                  <div className="flex flex-wrap items-center gap-1.5 font-medium">
                     {r.name}
                     {tripped.includes(r.id) && (
                       <Badge variant="destructive" title="The circuit breaker stopped this rule from enforcing. Set the mode to enforce again to reset it.">
@@ -671,48 +645,60 @@ function RulesTab({ rules, externalRules, detectorEnabled, enforcers, tripped, a
                       </Badge>
                     )}
                   </div>
-                  {r.description && <div className="text-xs text-muted-foreground">{r.description}</div>}
+                  {r.description && <div className="mt-0.5 text-xs text-muted-foreground">{r.description}</div>}
                 </td>
-                <td className="whitespace-nowrap px-2 py-1.5 align-middle text-xs text-muted-foreground">
-                  ≥{num(r.threshold)} in {r.window_sec}s{r.min_domains ? ` · ${r.min_domains}+ domains` : ""}
+                <td className="whitespace-nowrap px-3 py-2.5 align-middle">
+                  <Badge variant="outline">
+                    ≥{num(r.threshold)} in {r.window_sec}s{r.min_domains ? ` · ${r.min_domains}+ domains` : ""}
+                  </Badge>
                 </td>
-                <td className="whitespace-nowrap px-2 py-1.5 align-middle text-xs">
-                  <div className="flex flex-col items-start gap-1">
-                    <span>
-                      {r.action} · {r.ttl_sec === PERMANENT ? <Badge variant="destructive">Permanent</Badge> : `${Math.round(r.ttl_sec / 60)}m`}
-                    </span>
-                    <select
-                      aria-label={`Duration for ${r.name}`}
-                      className={selectClass}
-                      value={r.ttl_sec}
-                      onChange={(e) => void act.run(() => api.security.updateRule(r.id, { ttl_sec: Number(e.target.value) }), `${r.name}: ${Number(e.target.value) === PERMANENT ? "permanent" : "timed"}`)}
-                    >
-                      <option value={PERMANENT}>Permanent (no auto-unblock)</option>
-                      {ruleTtls(r.ttl_sec).map((t) => (
-                        <option key={t.sec} value={t.sec}>
-                          {t.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                <td className="whitespace-nowrap px-3 py-2.5 align-middle text-xs">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Badge variant={r.action === "block" ? "destructive" : "warning"}>{r.action}</Badge>
+                    {r.ttl_sec === PERMANENT ? <Badge variant="destructive">Permanent</Badge> : <span className="tabular-nums text-muted-foreground">{Math.round(r.ttl_sec / 60)}m</span>}
+                  </span>
                 </td>
-                <td className="px-2 py-1.5 align-middle">
+                <td className="px-3 py-2.5 align-middle">
+                  <select
+                    aria-label={`Duration for ${r.name}`}
+                    className={selectClass}
+                    value={r.ttl_sec}
+                    onChange={(e) => {
+                      const patch = { ttl_sec: Number(e.target.value) };
+                      void act.run(() => api.security.updateRule(r.id, patch), `${r.name}: ${patch.ttl_sec === PERMANENT ? "permanent" : "timed"}`, ruleEdit(r.id, patch));
+                    }}
+                  >
+                    <option value={PERMANENT}>Permanent (no auto-unblock)</option>
+                    {ruleTtls(r.ttl_sec).map((t) => (
+                      <option key={t.sec} value={t.sec}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td className="px-3 py-2.5 align-middle">
                   <select
                     aria-label={`Mode for ${r.name}`}
                     className={selectClass}
                     value={r.mode}
-                    onChange={(e) => void act.run(() => api.security.updateRule(r.id, { mode: e.target.value as RuleMode }), `${r.name}: ${e.target.value}`)}
+                    onChange={(e) => {
+                      const patch = { mode: e.target.value as RuleMode };
+                      void act.run(() => api.security.updateRule(r.id, patch), `${r.name}: ${patch.mode}`, ruleEdit(r.id, patch));
+                    }}
                   >
                     <option value="observe">observe</option>
                     <option value="approve">approve</option>
                     <option value="enforce">enforce</option>
                   </select>
                 </td>
-                <td className="px-2 py-1.5 align-middle">
+                <td className="px-3 py-2.5 align-middle">
                   <Switch
                     aria-label={`Enable ${r.name}`}
                     checked={r.enabled}
-                    onChange={(e) => void act.run(() => api.security.updateRule(r.id, { enabled: e.target.checked }), `${r.name} ${e.target.checked ? "enabled" : "disabled"}`)}
+                    onChange={(e) => {
+                      const patch = { enabled: e.target.checked };
+                      void act.run(() => api.security.updateRule(r.id, patch), `${r.name} ${patch.enabled ? "enabled" : "disabled"}`, ruleEdit(r.id, patch));
+                    }}
                   />
                 </td>
               </tr>
@@ -721,47 +707,6 @@ function RulesTab({ rules, externalRules, detectorEnabled, enforcers, tripped, a
         </Table>
       </section>
       <ExternalRules rules={externalRules} />
-      <section className="flex flex-col gap-2" aria-label="Enforcers">
-        <h2 className="text-base font-semibold">Enforcers</h2>
-        {enforcers.length === 0 ? (
-          <EmptyState title="No enforcers registered" description="Enforcers are optional external plugins that apply decisions elsewhere. Without one, Wayline records and shows decisions only." />
-        ) : (
-          <Table label="Enforcers">
-            <thead>
-              <tr>
-                <Th>Name</Th>
-                <Th>Status</Th>
-                <Th>Mode</Th>
-                <Th>Scopes</Th>
-                <Th>Actions</Th>
-                <Th right>Active</Th>
-                <Th>Last check</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {enforcers.map((e) => (
-                <tr key={e.name} className="border-t" data-testid="enforcer-row">
-                  <td className="px-2 py-1.5 align-middle">
-                    <div className="font-medium">{e.name}</div>
-                    {e.description && <div className="text-xs text-muted-foreground" data-testid="enforcer-description">{e.description}</div>}
-                  </td>
-                  <td className="px-2 py-1.5 align-middle">
-                    <Badge variant={e.healthy ? "success" : "destructive"}>{e.healthy ? "healthy" : "unhealthy"}</Badge>
-                    {e.last_error && <div className="mt-1 text-xs text-[rgb(var(--ch-danger))]">{e.last_error}</div>}
-                  </td>
-                  <td className="px-2 py-1.5 align-middle">
-                    <Badge variant={e.mode === "enforce" ? "default" : "info"}>{e.mode}</Badge>
-                  </td>
-                  <td className="px-2 py-1.5 align-middle text-xs">{e.scopes.join(", ")}</td>
-                  <td className="px-2 py-1.5 align-middle text-xs">{e.actions.join(", ")}</td>
-                  <td className="px-2 py-1.5 align-middle text-right tabular-nums">{num(e.active_count)}</td>
-                  <td className="whitespace-nowrap px-2 py-1.5 align-middle text-xs text-muted-foreground">{e.last_checked ? ago(e.last_checked) : "–"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-        )}
-      </section>
     </div>
   );
 }
@@ -774,7 +719,9 @@ function AllowlistTab({ entries, act }: { entries: AllowlistEntry[]; act: Action
   const protectedEntries = entries.filter((e) => e.source === "config");
   const operator = entries.filter((e) => e.source !== "config");
   const add = async () => {
-    const ok = await act.run(() => api.security.addAllowlist(cidr.trim(), comment.trim()), `${cidr.trim()} added to the allowlist`);
+    const ok = await act.run(() => api.security.addAllowlist(cidr.trim(), comment.trim()), `${cidr.trim()} added to the allowlist`, {
+      apply: (d, entry) => ({ ...d, allowlist: [...d.allowlist.filter((x) => x.id !== entry.id), entry] }),
+    });
     if (ok) {
       setCidr("");
       setComment("");
@@ -829,10 +776,17 @@ function AllowlistTab({ entries, act }: { entries: AllowlistEntry[]; act: Action
                 )}
               </td>
               <td className="px-2 py-1.5 align-middle text-muted-foreground">{e.comment}</td>
-              <td className="whitespace-nowrap px-2 py-1.5 align-middle text-xs text-muted-foreground">{ago(e.created_at)}</td>
+              <td className="whitespace-nowrap px-2 py-1.5 align-middle text-xs">
+                <When iso={e.created_at} />
+              </td>
               <td className="px-2 py-1.5 align-middle text-right">
                 {e.source !== "config" && (
-                  <Button size="sm" variant="outline" aria-label={`Remove ${e.cidr}`} onClick={() => void act.run(() => api.security.deleteAllowlist(e.id), `${e.cidr} removed`)}>
+                  <Button size="sm" variant="outline" aria-label={`Remove ${e.cidr}`} onClick={() =>
+                      void act.run(() => api.security.deleteAllowlist(e.id), `${e.cidr} removed`, {
+                        optimistic: (d) => ({ ...d, allowlist: d.allowlist.filter((x) => x.id !== e.id) }),
+                        revert: ["allowlist"],
+                      })
+                    }>
                     <Trash2 size={13} aria-hidden />
                     <span className="ml-1">Remove</span>
                   </Button>
@@ -874,7 +828,11 @@ function PolicyBar({ minSeverity, autoUnblock, act }: { minSeverity: AutoBlockSe
             size="sm"
             variant={minSeverity === c.value ? "default" : "outline"}
             aria-pressed={minSeverity === c.value}
-            onClick={() => minSeverity !== c.value && void act.run(() => api.security.updatePolicy({ auto_block_min_severity: c.value }), `Auto-block threshold: ${c.label}`)}
+            onClick={() => {
+              if (minSeverity === c.value) return;
+              const patch = { auto_block_min_severity: c.value };
+              void act.run(() => api.security.updatePolicy(patch), `Auto-block threshold: ${c.label}`, policyEdit(patch));
+            }}
           >
             {c.label}
           </Button>
@@ -884,7 +842,10 @@ function PolicyBar({ minSeverity, autoUnblock, act }: { minSeverity: AutoBlockSe
         <Switch
           aria-label="Auto-unblock"
           checked={autoUnblock}
-          onChange={(e) => void act.run(() => api.security.updatePolicy({ auto_unblock: e.target.checked }), `Auto-unblock ${e.target.checked ? "on" : "off"}`)}
+          onChange={(e) => {
+            const patch = { auto_unblock: e.target.checked };
+            void act.run(() => api.security.updatePolicy(patch), `Auto-unblock ${patch.auto_unblock ? "on" : "off"}`, policyEdit(patch));
+          }}
         />
         <span>{autoUnblock ? "Auto-unblock on · expire by TTL" : "Auto-unblock off · permanent until revoked"}</span>
       </label>
@@ -894,12 +855,59 @@ function PolicyBar({ minSeverity, autoUnblock, act }: { minSeverity: AutoBlockSe
 
 // --------------------------------------------------------------------- page
 
-interface Actions {
-  /** Runs a mutation, toasts the result and reloads. Resolves true on success. */
-  run: (fn: () => Promise<unknown>, success: string) => Promise<boolean>;
-  /** Blocks an incident's target for a chosen time, then marks the incident approved. */
-  blockIncident: (inc: SecurityIncident, ttlSec: number) => Promise<unknown>;
+/** How a mutation shows up in the page data, ahead of and instead of a full reload. */
+interface Edit<R> {
+  /** Applied at once, before the request resolves. */
+  optimistic?: (d: SecurityData) => SecurityData;
+  /** Folds the server's answer into the data. */
+  apply?: (d: SecurityData, result: R) => SecurityData;
+  /** Slices of the data put back as they were if the request fails. */
+  revert?: (keyof SecurityData)[];
 }
+
+interface Actions {
+  /** Runs a mutation and toasts the result. Applies `edit` to the page data at once, then reloads in the background. Resolves true on success. */
+  run: <R>(fn: () => Promise<R>, success: string, edit?: Edit<R>) => Promise<boolean>;
+  /** Blocks an incident's target for a chosen time, then marks the incident approved. */
+  blockIncident: (inc: SecurityIncident, ttlSec: number) => Promise<{ incident: SecurityIncident; decision?: SecurityDecision }>;
+}
+
+const replaceById = <T extends { id: string }>(xs: T[], x: T): T[] => xs.map((o) => (o.id === x.id ? x : o));
+
+const ruleEdit = (id: string, patch: { mode?: RuleMode; ttl_sec?: number; enabled?: boolean }): Edit<SecurityRule> => ({
+  optimistic: (d) => ({
+    ...d,
+    rules: d.rules.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+    // Setting a rule back to enforce is what resets its tripped breaker.
+    overview: patch.mode === "enforce" ? { ...d.overview, breaker_tripped: d.overview.breaker_tripped.filter((x) => x !== id) } : d.overview,
+  }),
+  apply: (d, rule) => (rule?.id ? { ...d, rules: replaceById(d.rules, rule) } : d),
+  revert: ["rules", "overview"],
+});
+
+const policyEdit = (patch: Partial<SecurityPolicy>): Edit<SecurityPolicy> => ({
+  optimistic: (d) => ({ ...d, overview: { ...d.overview, ...patch } }),
+  apply: (d, policy) => (policy ? { ...d, overview: { ...d.overview, ...policy } } : d),
+  revert: ["overview"],
+});
+
+const INCIDENT_STATUS_AFTER: Record<IncidentActionName, IncidentStatus> = { approve: "approved", dismiss: "dismissed", allowlist: "allowlisted" };
+
+const incidentEdit = (inc: SecurityIncident, action: IncidentActionName): Edit<{ incident?: SecurityIncident; decision?: SecurityDecision }> => ({
+  optimistic: (d) => ({ ...d, incidents: d.incidents.map((i) => (i.id === inc.id ? { ...i, status: INCIDENT_STATUS_AFTER[action] } : i)) }),
+  apply: (d, res) => ({
+    ...d,
+    incidents: res?.incident ? replaceById(d.incidents, res.incident) : d.incidents,
+    decisions: res?.decision ? [res.decision, ...d.decisions.filter((x) => x.id !== res.decision!.id)] : d.decisions,
+  }),
+  revert: ["incidents", "decisions"],
+});
+
+const revokeEdit = (dec: SecurityDecision): Edit<SecurityDecision> => ({
+  optimistic: (d) => ({ ...d, decisions: d.decisions.map((x) => (x.id === dec.id ? { ...x, status: "revoked", revoked_at: new Date().toISOString() } : x)) }),
+  apply: (d, res) => (res?.id ? { ...d, decisions: replaceById(d.decisions, res) } : d),
+  revert: ["decisions"],
+});
 
 interface SecurityData {
   overview: SecurityOverview;
@@ -913,7 +921,15 @@ interface SecurityData {
 }
 
 export function Security() {
-  const [tab, setTab] = useState<TabKey>("incidents");
+  const [params] = useSearchParams();
+  const tabParam = params.get("tab");
+  const statusParam = params.get("status");
+  const urlTab: TabKey = TAB_KEYS.find((k) => k === tabParam) ?? "incidents";
+  const urlFilter: IncidentFilter = INCIDENT_FILTERS.find((f) => f === statusParam) ?? "open";
+  const urlQuery = params.get("q") ?? "";
+  const [tab, setTab] = useState<TabKey>(urlTab);
+  // `?tab=` is read on mount and whenever a link changes it.
+  useEffect(() => setTab(urlTab), [urlTab]);
   const state = useLoad<SecurityData>(
     async () => {
       const [overview, incidents, decisions, rules, allowlist, enforcers] = await Promise.all([
@@ -940,15 +956,23 @@ export function Security() {
   );
 
   const act: Actions = {
-    run: async (fn, success) => {
+    run: async (fn, success, edit) => {
+      const before = state.data;
+      if (edit?.optimistic) state.mutate(edit.optimistic);
       try {
-        await fn();
+        const result = await fn();
+        if (edit?.apply) state.mutate((d) => edit.apply!(d, result));
         toast.success(success);
         return true;
       } catch (e) {
+        if (before && edit?.revert) {
+          const keys = edit.revert;
+          state.mutate((d) => ({ ...d, ...Object.fromEntries(keys.map((k) => [k, before[k]])) }));
+        }
         toast.error(errMsg(e));
         return false;
       } finally {
+        // Background refresh keeps counts and the overview honest; the page already shows the change.
         state.reload();
       }
     },
@@ -1031,8 +1055,15 @@ export function Security() {
                 value={tab}
                 onValueChange={(v) => setTab(v as TabKey)}
               />
-              {tab === "incidents" && <IncidentsTab incidents={d.incidents} act={act} autoUnblock={o.auto_unblock} />}
-              {tab === "decisions" && <DecisionsTab decisions={d.decisions} act={act} reload={state.reload} />}
+              {tab === "incidents" && <IncidentsTab incidents={d.incidents} act={act} autoUnblock={o.auto_unblock} initialQuery={urlQuery} initialFilter={urlFilter} />}
+              {tab === "decisions" && <DecisionsTab
+                  decisions={d.decisions}
+                  act={act}
+                  onCreated={(dec) => {
+                    state.mutate((x) => ({ ...x, decisions: [dec, ...x.decisions.filter((y) => y.id !== dec.id)] }));
+                    state.reload();
+                  }}
+                />}
               {tab === "rules" && <RulesTab rules={d.rules} externalRules={d.externalRules} detectorEnabled={d.detectorEnabled} enforcers={d.enforcers} tripped={o.breaker_tripped} act={act} />}
               {tab === "allowlist" && <AllowlistTab entries={d.allowlist} act={act} />}
             </>

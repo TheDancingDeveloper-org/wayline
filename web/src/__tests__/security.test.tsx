@@ -1,6 +1,8 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { dateTime } from "../format";
+import { useLoad } from "../hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, NAV } from "../App";
 import { api, ApiError } from "../api";
@@ -571,5 +573,220 @@ describe("auto-block policy", () => {
     await userEvent.click(within(bar).getByRole("switch", { name: "Auto-unblock" }));
     expect(spy).toHaveBeenCalledWith({ auto_unblock: true });
     expect(await within(screen.getByTestId("policy-bar")).findByText(/Auto-unblock on · expire by TTL/)).toBeInTheDocument();
+  });
+});
+
+const STAMP = /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
+
+describe("date-times", () => {
+  it("formats a compact local date-time and rejects garbage", () => {
+    const d = new Date(2026, 11, 16, 9, 5, 7);
+    expect(dateTime(d.toISOString())).toBe("2026-12-16 09:05:07");
+    expect(dateTime("not a date")).toBe("–");
+  });
+
+  it("shows the date-time, the age and the ISO tooltip on incident rows and the drawer", async () => {
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
+    const cell = within(row).getAllByRole("cell")[7]!;
+    expect(cell).toHaveTextContent(STAMP);
+    expect(cell).toHaveTextContent(/ago/);
+    expect(cell.querySelector("[title]")?.getAttribute("title")).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    await userEvent.click(within(row).getByRole("button", { name: "Inspect incident 198.51.100.23" }));
+    const drawer = await screen.findByTestId("incident-drawer");
+    for (const label of ["First seen", "Last seen"]) {
+      const card = within(drawer).getByText(label).closest("div")!;
+      expect(card).toHaveTextContent(STAMP);
+      expect(card).toHaveTextContent(/ago/);
+    }
+  });
+
+  it("shows Created and explicit Expires / Revoked date-times on decisions", async () => {
+    at(<Security />);
+    await tab("Active Decisions");
+    const table = await screen.findByRole("table", { name: "Decisions" });
+    expect(within(table).getByRole("columnheader", { name: "Created" })).toBeInTheDocument();
+    const row = within(table).getAllByTestId("decision-row")[0]!;
+    expect(row).toHaveTextContent(STAMP);
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    const timed = screen.getAllByTestId("decision-row").find((r) => /left/.test(r.textContent ?? ""));
+    expect(timed).toBeTruthy();
+    expect(timed!.textContent!.match(new RegExp(STAMP, "g"))!.length).toBeGreaterThanOrEqual(2); // created + expires
+    expect(screen.getAllByTestId("permanent-badge").length).toBeGreaterThan(0);
+    await userEvent.click(within(screen.getAllByTestId("decision-row")[0]!).getByRole("button", { name: /Revoke/ }));
+    await waitFor(() => expect(screen.getAllByTestId("decision-row").some((r) => /revoked/.test(r.textContent ?? "") && STAMP.test(r.textContent ?? ""))).toBe(true));
+  });
+
+  it("shows the date-time on allowlist rows and enforcer last check", async () => {
+    at(<Security />);
+    await tab("Allowlist");
+    expect(await screen.findAllByTestId("allowlist-row")).not.toHaveLength(0);
+    for (const r of screen.getAllByTestId("allowlist-row")) expect(r).toHaveTextContent(STAMP);
+    await tab("Rules & Enforcers");
+    const card = await screen.findByTestId("enforcer-row");
+    expect(card).toHaveTextContent(STAMP);
+    expect(card).toHaveTextContent(/ago/);
+  });
+});
+
+describe("instant updates", () => {
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+
+  it("changes a rule's mode immediately while the background reload is still pending", async () => {
+    at(<Security />);
+    await tab("Rules & Enforcers");
+    const select = await screen.findByLabelText("Mode for Auth failure burst");
+    const real = api.security.rules.bind(api.security);
+    const slow = deferred<Awaited<ReturnType<typeof real>>>();
+    vi.spyOn(api.security, "rules").mockImplementation(() => slow.promise);
+    await userEvent.selectOptions(select, "enforce");
+    // The reload (api.security.rules) has not resolved, yet the control already shows the new mode.
+    expect(screen.getByLabelText("Mode for Auth failure burst")).toHaveValue("enforce");
+    await waitFor(() => expect(api.security.rules).toHaveBeenCalled());
+    expect(screen.getByLabelText("Mode for Auth failure burst")).toHaveValue("enforce");
+    const sw = screen.getByLabelText("Enable 5xx storm");
+    await userEvent.click(sw);
+    expect(screen.getByLabelText("Enable 5xx storm")).toBeChecked();
+    slow.resolve(await real());
+    await waitFor(() => expect(screen.getByLabelText("Mode for Auth failure burst")).toHaveValue("enforce"));
+  });
+
+  it("puts a rule back when the update is refused", async () => {
+    at(<Security />);
+    await tab("Rules & Enforcers");
+    const select = await screen.findByLabelText("Mode for Auth failure burst");
+    const fail = deferred<never>();
+    vi.spyOn(api.security, "updateRule").mockImplementation(() => fail.promise);
+    await userEvent.selectOptions(select, "enforce");
+    expect(screen.getByLabelText("Mode for Auth failure burst")).toHaveValue("enforce");
+    fail.promise.catch(() => undefined);
+    await act(async () => fail.resolve(Promise.reject(new Error("nope")) as never));
+    await waitFor(() => expect(screen.getByLabelText("Mode for Auth failure burst")).toHaveValue("observe"));
+  });
+
+  it("updates the auto-block policy immediately while the reload is pending", async () => {
+    at(<Security />);
+    const bar = await screen.findByTestId("policy-bar");
+    const slow = deferred<never>();
+    vi.spyOn(api.security, "overview").mockImplementation(() => slow.promise);
+    await userEvent.click(within(bar).getByRole("button", { name: "High+" }));
+    expect(within(screen.getByTestId("policy-bar")).getByRole("button", { name: "High+" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("dismisses an incident without waiting for the reload", async () => {
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "203.0.113.200"));
+    const slow = deferred<never>();
+    vi.spyOn(api.security, "incidents").mockImplementation(() => slow.promise);
+    await userEvent.click(within(row).getByRole("button", { name: "Dismiss 203.0.113.200" }));
+    await waitFor(() => expect(screen.getAllByTestId("incident-row")).toHaveLength(1));
+  });
+
+  it("never lets a poll that started before a mutation overwrite it", async () => {
+    const first = deferred<{ n: number }>();
+    const second = deferred<{ n: number }>();
+    const calls = [first, second];
+    let i = 0;
+    const { result } = renderHook(() => useLoad(() => calls[Math.min(i++, 1)]!.promise, [], 0));
+    await act(async () => first.resolve({ n: 1 }));
+    expect(result.current.data).toEqual({ n: 1 });
+    act(() => result.current.reload()); // poll in flight
+    act(() => result.current.mutate((p) => ({ n: p.n + 10 })));
+    expect(result.current.data).toEqual({ n: 11 });
+    await act(async () => second.resolve({ n: 1 })); // stale answer lands late
+    expect(result.current.data).toEqual({ n: 11 });
+  });
+});
+
+describe("deep links", () => {
+  it("pre-filters incidents from ?q= and ?status=", async () => {
+    at(<Security />, "/security?q=blog.example.test&status=all");
+    const rows = await screen.findAllByTestId("incident-row");
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.textContent).join(" ")).toContain("198.51.100.8");
+    expect(screen.getByLabelText("Search incidents")).toHaveValue("blog.example.test");
+    expect(screen.getByRole("button", { name: "all" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("selects the tab from ?tab=", async () => {
+    at(<Security />, "/security?tab=allowlist");
+    expect(await screen.findByRole("table", { name: "Allowlist" })).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Incidents" })).toBeNull();
+  });
+
+  it("ignores unknown values", async () => {
+    at(<Security />, "/security?tab=bogus&status=bogus");
+    expect(await screen.findByRole("table", { name: "Incidents" })).toBeInTheDocument();
+    expect(screen.getAllByTestId("incident-row")).toHaveLength(2);
+  });
+});
+
+describe("external rules panel", () => {
+  const open = async () => {
+    at(<Security />);
+    await tab("Rules & Enforcers");
+    return screen.findByRole("region", { name: "External plugin rules" });
+  };
+
+  it("lists enforcers first, then built-in rules, then external rules", async () => {
+    const region = await open();
+    const order = ["Enforcers", "Detection rules", "External plugin rules"].map((n) => screen.getByRole("region", { name: n }));
+    expect(order[0]!.compareDocumentPosition(order[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(order[1]!.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(region).getByTestId("external-summary")).toHaveTextContent("3 rules · 2 collections · 1 source");
+  });
+
+  it("searches by rule name, id and collection and expands what matched", async () => {
+    const region = await open();
+    await userEvent.type(within(region).getByLabelText("Search external rules"), "login-bf");
+    const cols = within(region).getAllByTestId("external-collection");
+    expect(cols).toHaveLength(1);
+    expect(cols[0]).toHaveTextContent("acme/remote-login");
+    await userEvent.click(within(region).getByRole("button", { name: "Expand all" }));
+    expect(within(region).getAllByTestId("external-rule")).toHaveLength(1);
+    await userEvent.clear(within(region).getByLabelText("Search external rules"));
+    await userEvent.type(within(region).getByLabelText("Search external rules"), "crawlers");
+    expect(within(region).getAllByTestId("external-collection")).toHaveLength(1);
+    await userEvent.click(within(region).getByRole("button", { name: "Expand all" }));
+    expect(within(region).getAllByTestId("external-rule")).toHaveLength(1);
+    await userEvent.clear(within(region).getByLabelText("Search external rules"));
+    await userEvent.type(within(region).getByLabelText("Search external rules"), "zzz-nothing");
+    expect(within(region).queryAllByTestId("external-collection")).toHaveLength(0);
+    expect(within(region).getByText("No matching rules")).toBeInTheDocument();
+  });
+
+  it("keeps every scenario when the collection itself matches", async () => {
+    const region = await open();
+    await userEvent.type(within(region).getByLabelText("Search external rules"), "web-scenarios");
+    await userEvent.click(within(region).getByRole("button", { name: "Expand all" }));
+    expect(within(region).getAllByTestId("external-rule")).toHaveLength(2);
+  });
+
+  it("filters by source pill and expands / collapses all", async () => {
+    resetSecurityMock({
+      externalRules: [
+        { id: "a1", source: "feed-a", collection: "a/one", name: "a/scenario-1", enabled: true, read_only: true, updated_at: "2026-01-01T00:00:00Z" },
+        { id: "a2", source: "feed-a", collection: "a/one", name: "a/scenario-2", enabled: true, read_only: true, updated_at: "2026-01-01T00:00:00Z" },
+        { id: "b1", source: "feed-b", collection: "b/two", name: "b/scenario-1", enabled: true, read_only: true, updated_at: "2026-01-01T00:00:00Z" },
+      ],
+    });
+    const region = await open();
+    const pills = within(region).getByRole("group", { name: "Rule source" });
+    expect(within(pills).getByRole("button", { name: /^All\s*3$/ })).toHaveAttribute("aria-pressed", "true");
+    expect(within(pills).getByRole("button", { name: /^feed-a\s*2$/ })).toBeInTheDocument();
+    await userEvent.click(within(pills).getByRole("button", { name: /^feed-b/ }));
+    expect(within(region).queryByRole("heading", { level: 3, name: "feed-a" })).toBeNull();
+    expect(within(region).getByRole("heading", { level: 3, name: "feed-b" })).toBeInTheDocument();
+    expect(within(region).getAllByTestId("external-collection")).toHaveLength(1);
+    await userEvent.click(within(pills).getByRole("button", { name: /^All/ }));
+    expect(within(region).getAllByTestId("external-collection")).toHaveLength(2);
+    await userEvent.click(within(region).getByRole("button", { name: "Expand all" }));
+    expect(within(region).getAllByTestId("external-rule")).toHaveLength(3);
+    await userEvent.click(within(region).getByRole("button", { name: "Collapse all" }));
+    expect(within(region).queryAllByTestId("external-rule")).toHaveLength(0);
   });
 });
