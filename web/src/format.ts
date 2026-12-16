@@ -56,3 +56,12 @@ export function ago(iso: string, now = Date.now()): string {
 export function time(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour12: false });
 }
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** Compact local date and 24h time, `YYYY-MM-DD HH:mm:ss`; "–" when the input is not a date. */
+export function dateTime(iso: string): string {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return "–";
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
