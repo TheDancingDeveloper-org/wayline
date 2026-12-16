@@ -241,6 +241,69 @@ type SecurityOverview struct {
 	AutoBlockMinSeverity string `json:"auto_block_min_severity"`
 	// Enforcers lists the registered enforcers so the UI can name them.
 	Enforcers []EnforcerSummary `json:"enforcers,omitempty"`
+	// IgnoreRulesCount is the number of stored ignore rules.
+	IgnoreRulesCount int `json:"ignore_rules_count"`
+}
+
+// SecurityIgnoreRule suppresses incidents that match every matcher it names.
+// It tunes noisy detection without touching the safety allowlist.
+type SecurityIgnoreRule struct {
+	ID      string `json:"id"` // ign_<16 hex>, or cfg_<slug> when seeded from the configuration
+	Name    string `json:"name"`
+	Reason  string `json:"reason,omitempty"`
+	Enabled bool   `json:"enabled"`
+	Source  string `json:"source"` // operator or config
+	// RuleID is an exact rule id or a prefix glob ending in "*".
+	RuleID string `json:"rule_id,omitempty"`
+	// IncidentSource is matched case-insensitively against the incident source.
+	IncidentSource string `json:"incident_source,omitempty"`
+	// TargetCIDRs match the incident target.
+	TargetCIDRs []string `json:"target_cidrs"`
+	// HostPrefixes match incident hosts; every host must match one.
+	HostPrefixes []string `json:"host_prefixes"`
+	// DestCIDRs and DestPorts match ip:port[/proto] entries of sample_paths.
+	DestCIDRs []string `json:"dest_cidrs"`
+	DestPorts []int    `json:"dest_ports"`
+	// Domains are exact names or "*.domain"; every incident domain must match.
+	Domains []string `json:"domains"`
+	// PathPrefixes match sample_paths entries.
+	PathPrefixes  []string   `json:"path_prefixes"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	MatchCount    int64      `json:"match_count"`
+	LastMatchedAt *time.Time `json:"last_matched_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+// Ignore rule sources.
+const (
+	IgnoreSourceOperator = SourceOperator
+	IgnoreSourceConfig   = SourceConfig
+)
+
+// SecurityIgnorePatch is a partial ignore rule change; nil fields are kept.
+// ExpiresAt is an RFC3339 time, or "" to clear the expiry, as ClearExpiresAt does.
+type SecurityIgnorePatch struct {
+	Name           *string   `json:"name"`
+	Reason         *string   `json:"reason"`
+	Enabled        *bool     `json:"enabled"`
+	RuleID         *string   `json:"rule_id"`
+	IncidentSource *string   `json:"incident_source"`
+	TargetCIDRs    *[]string `json:"target_cidrs"`
+	HostPrefixes   *[]string `json:"host_prefixes"`
+	DestCIDRs      *[]string `json:"dest_cidrs"`
+	DestPorts      *[]int    `json:"dest_ports"`
+	Domains        *[]string `json:"domains"`
+	PathPrefixes   *[]string `json:"path_prefixes"`
+	ExpiresAt      *string   `json:"expires_at"`
+	ClearExpiresAt bool      `json:"clear_expires_at"`
+}
+
+// IgnoreApplyResult is the outcome of applying an ignore rule to open incidents.
+type IgnoreApplyResult struct {
+	MatchedCount   int      `json:"matched_count"`
+	DismissedCount int      `json:"dismissed_count"`
+	IncidentIDs    []string `json:"incident_ids"`
 }
 
 // Auto-block severity thresholds. Off disables automatic blocking.
@@ -427,6 +490,7 @@ type SecurityCounts struct {
 	OpenIncidents    int
 	PendingApprovals int
 	Allowlist        int
+	IgnoreRules      int
 }
 
 // SecurityStore persists the Security domain. It is separate from Store so
@@ -478,6 +542,22 @@ type SecurityStore interface {
 	DeleteAllowlist(ctx context.Context, id string) error
 
 	SecurityCounts(ctx context.Context) (SecurityCounts, error)
+
+	// SeedIgnoreRules inserts ignore rules that do not exist yet and leaves
+	// existing ones (and so API edits) untouched.
+	SeedIgnoreRules(ctx context.Context, rules []SecurityIgnoreRule) error
+	// ListIgnoreRules returns every ignore rule ordered by creation.
+	ListIgnoreRules(ctx context.Context) ([]SecurityIgnoreRule, error)
+	// GetIgnoreRule returns one rule or ErrNotFound.
+	GetIgnoreRule(ctx context.Context, id string) (SecurityIgnoreRule, error)
+	// CreateIgnoreRule stores a new rule, filling id and timestamps when empty.
+	CreateIgnoreRule(ctx context.Context, r SecurityIgnoreRule) (SecurityIgnoreRule, error)
+	// UpdateIgnoreRule replaces the mutable fields of a rule or returns ErrNotFound.
+	UpdateIgnoreRule(ctx context.Context, r SecurityIgnoreRule) (SecurityIgnoreRule, error)
+	// DeleteIgnoreRule removes a rule or returns ErrNotFound.
+	DeleteIgnoreRule(ctx context.Context, id string) error
+	// RecordIgnoreMatch adds n to the rule's match_count and sets last_matched_at.
+	RecordIgnoreMatch(ctx context.Context, id string, n int64, at time.Time) error
 
 	// GetSecuritySetting reads a persisted policy setting; ok is false when
 	// it was never set.

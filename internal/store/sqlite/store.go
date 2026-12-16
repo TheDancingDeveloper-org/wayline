@@ -387,6 +387,29 @@ FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY entity_id, ip ORDER BY last_seen
 	FROM address_bindings)
 WHERE rn = 1;
 `,
+	// 8: operator- and config-managed ignore (suppression) rules for incidents.
+	`
+CREATE TABLE IF NOT EXISTS security_ignore_rules (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	reason TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	source TEXT NOT NULL DEFAULT 'operator',
+	rule_id TEXT NOT NULL DEFAULT '',
+	incident_source TEXT NOT NULL DEFAULT '',
+	target_cidrs_json TEXT NOT NULL DEFAULT '[]',
+	host_prefixes_json TEXT NOT NULL DEFAULT '[]',
+	dest_cidrs_json TEXT NOT NULL DEFAULT '[]',
+	dest_ports_json TEXT NOT NULL DEFAULT '[]',
+	domains_json TEXT NOT NULL DEFAULT '[]',
+	path_prefixes_json TEXT NOT NULL DEFAULT '[]',
+	expires_at INTEGER NOT NULL DEFAULT 0,
+	match_count INTEGER NOT NULL DEFAULT 0,
+	last_matched_at INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
