@@ -170,3 +170,34 @@ func TestIgnoreIngestAndApply(t *testing.T) {
 		t.Errorf("apply_existing = %d %s", r.Code, r.Body.String())
 	}
 }
+
+func TestIgnoreReasonAlwaysSerialized(t *testing.T) {
+	f := newSecFixture(t, false)
+	rule := f.addIgnore(t, `{"name":"n","rule_id":"x"}`)
+	if raw := f.do("GET", ignBase+"/"+rule.ID, operatorToken, "").Body.String(); !strings.Contains(raw, `"reason":""`) {
+		t.Errorf("empty reason missing from %s", raw)
+	}
+}
+
+func TestIgnoreApplyDryRunParsing(t *testing.T) {
+	f := newSecFixture(t, false)
+	ctx := context.Background()
+	rule := f.addIgnore(t, `{"name":"m","rule_id":"net:*"}`)
+	f.do("POST", "/api/v1/ingest/incidents", f.plugin, `{"incidents":[]}`)
+	if _, _, err := f.store.UpsertIncident(ctx, plugin.SecurityIncident{RuleID: "net:x", Source: "intel-feed", Target: "8.8.8.8",
+		Severity: "low", Summary: "s", Status: plugin.IncidentOpen, FirstSeen: now, LastSeen: now}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	r := f.do("POST", ignBase+"/"+rule.ID+"/apply?dry_run=1", operatorToken, "")
+	var res plugin.IgnoreApplyResult
+	jsonOf(t, r, &res)
+	if r.Code != 200 || res.MatchedCount != 1 || res.DismissedCount != 0 {
+		t.Fatalf("dry_run=1 = %d %+v", r.Code, res)
+	}
+	if r := f.do("POST", ignBase+"/"+rule.ID+"/apply?dry_run=bogus", operatorToken, ""); r.Code != 400 {
+		t.Errorf("dry_run=bogus = %d; want 400", r.Code)
+	}
+	if open, _ := f.store.ListIncidents(ctx, plugin.IncidentQuery{Status: plugin.IncidentOpen}); len(open) != 1 {
+		t.Errorf("incident dismissed by a dry or invalid request: %d open", len(open))
+	}
+}

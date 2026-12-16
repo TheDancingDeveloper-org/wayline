@@ -250,7 +250,7 @@ type SecurityOverview struct {
 type SecurityIgnoreRule struct {
 	ID      string `json:"id"` // ign_<16 hex>, or cfg_<slug> when seeded from the configuration
 	Name    string `json:"name"`
-	Reason  string `json:"reason,omitempty"`
+	Reason  string `json:"reason"`
 	Enabled bool   `json:"enabled"`
 	Source  string `json:"source"` // operator or config
 	// RuleID is an exact rule id or a prefix glob ending in "*".
