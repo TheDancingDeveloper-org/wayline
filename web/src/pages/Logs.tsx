@@ -95,7 +95,7 @@ function useServerLogs(paused: boolean) {
           .logs({ limit: BACKFILL })
           .then((r) => {
             if (dead) return;
-            add(r.logs);
+            add(r.entries);
             setError(undefined);
           })
           .catch((e: unknown) => {
@@ -113,7 +113,7 @@ function useServerLogs(paused: boolean) {
       // Backfill first so the console isn't empty while the stream connects.
       api
         .logs({ limit: BACKFILL })
-        .then((r) => !dead && add(r.logs))
+        .then((r) => !dead && add(r.entries))
         .catch(() => undefined);
       let failures = 0;
       try {
