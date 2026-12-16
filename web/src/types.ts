@@ -496,7 +496,7 @@ export interface AllowlistEntry {
 export interface SecurityIgnoreRule {
   id: string;
   name: string;
-  reason: string;
+  reason?: string;
   enabled: boolean;
   /** "operator" rules are editable here; "config" rules come from configuration. */
   source: "operator" | "config";

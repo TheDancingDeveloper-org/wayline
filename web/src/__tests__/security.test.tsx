@@ -898,6 +898,19 @@ describe("ignores", () => {
     expect(within(rowFor("ignore-row", "Lab scanner v2")).getByText("never")).toBeInTheDocument();
   });
 
+  it("edits and saves a rule whose reason the API omitted", async () => {
+    const { reason: _omit, ...noReason } = (await api.security.ignores()).ignores[0]!;
+    void _omit;
+    resetSecurityMock({ ignores: [noReason as never] });
+    const spy = vi.spyOn(api.security, "updateIgnore");
+    await openIgnores();
+    await userEvent.click(screen.getByRole("button", { name: "Edit Lab scanner" }));
+    expect(field("Ignore reason").value).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(spy).toHaveBeenCalledWith("ig-1", expect.objectContaining({ reason: "" })));
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Ignore rule form" })).toBeNull());
+  });
+
   it("deletes a rule at once", async () => {
     await openIgnores();
     await userEvent.click(screen.getByRole("button", { name: "Delete Lab scanner" }));
