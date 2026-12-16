@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/TheDancingDeveloper-org/wayline/internal/model"
@@ -39,6 +40,7 @@ func (s *Store) UpsertEntities(ctx context.Context, entities []plugin.Entity) er
 		}
 	}
 	now := s.now()
+	defer s.invalidateCaches()
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for _, e := range entities {
 			labels, err := json.Marshal(e.Labels)
@@ -64,30 +66,33 @@ func (s *Store) UpsertEntities(ctx context.Context, entities []plugin.Entity) er
 	})
 }
 
-// UpsertBindings records address bindings. A binding that overlaps or touches
-// an existing binding of the same entity, address and source extends it;
-// anything else is a new period, so a reassigned address keeps its history.
+// UpsertBindings records address bindings. A binding that overlaps an
+// existing binding of the same entity, address and source extends it. So does
+// a re-observation of the latest such binding while no other entity has
+// claimed the address since, which keeps a connector's periodic polls to one
+// row. Anything else is a new period, so a reassigned address keeps its
+// history. The current_address_bindings row of each touched (entity, ip) is
+// refreshed in the same transaction.
 func (s *Store) UpsertBindings(ctx context.Context, bindings []plugin.AddressBinding) error {
 	for _, b := range bindings {
 		if err := b.Validate(); err != nil {
 			return err
 		}
 	}
+	defer s.invalidateCaches()
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for _, b := range bindings {
 			ip := model.NormalizeIP(b.IP)
-			var id int64
-			err := tx.QueryRowContext(ctx, `SELECT id FROM address_bindings
-				WHERE entity_id = ? AND ip = ? AND source = ? AND first_seen <= ? AND last_seen >= ?
-				ORDER BY last_seen DESC LIMIT 1`,
-				b.EntityID, ip, b.Source, ns(b.LastSeen), ns(b.FirstSeen)).Scan(&id)
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
+			id, err := bindingToExtend(ctx, tx, b, ip)
+			if err != nil {
+				return fmt.Errorf("sqlite: upsert binding: %w", err)
+			}
+			if id == 0 {
 				_, err = tx.ExecContext(ctx, `INSERT INTO address_bindings
 					(entity_id, ip, mac, hostname, iface, source, priority, first_seen, last_seen)
 					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 					b.EntityID, ip, b.MAC, b.Hostname, b.Iface, b.Source, b.Priority, ns(b.FirstSeen), ns(b.LastSeen))
-			case err == nil:
+			} else {
 				_, err = tx.ExecContext(ctx, `UPDATE address_bindings SET
 					first_seen = MIN(first_seen, ?), last_seen = MAX(last_seen, ?),
 					mac = COALESCE(NULLIF(?, ''), mac), hostname = COALESCE(NULLIF(?, ''), hostname),
@@ -95,12 +100,61 @@ func (s *Store) UpsertBindings(ctx context.Context, bindings []plugin.AddressBin
 					WHERE id = ?`,
 					ns(b.FirstSeen), ns(b.LastSeen), b.MAC, b.Hostname, b.Iface, b.Priority, id)
 			}
+			if err == nil {
+				_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO current_address_bindings
+					(entity_id, ip, mac, hostname, iface, source, priority, first_seen, last_seen)
+					SELECT entity_id, ip, mac, hostname, iface, source, priority, first_seen, last_seen
+					FROM address_bindings WHERE entity_id = ? AND ip = ?
+					ORDER BY last_seen DESC, priority DESC, id DESC LIMIT 1`, b.EntityID, ip)
+			}
 			if err != nil {
 				return fmt.Errorf("sqlite: upsert binding: %w", err)
 			}
 		}
 		return nil
 	})
+}
+
+// bindingToExtend returns the id of the existing binding b should extend, or
+// 0 when b starts a new period.
+func bindingToExtend(ctx context.Context, tx *sql.Tx, b plugin.AddressBinding, ip string) (int64, error) {
+	var id int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM address_bindings
+		WHERE entity_id = ? AND ip = ? AND source = ? AND first_seen <= ? AND last_seen >= ?
+		ORDER BY last_seen DESC LIMIT 1`,
+		b.EntityID, ip, b.Source, ns(b.LastSeen), ns(b.FirstSeen)).Scan(&id)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, err
+	}
+	var last int64
+	err = tx.QueryRowContext(ctx, `SELECT id, last_seen FROM address_bindings
+		WHERE entity_id = ? AND ip = ? AND source = ?
+		ORDER BY last_seen DESC, id DESC LIMIT 1`, b.EntityID, ip, b.Source).Scan(&id, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	var other int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM address_bindings
+		WHERE ip = ? AND entity_id <> ? AND last_seen > ? LIMIT 1`, ip, b.EntityID, last).Scan(&other)
+	if errors.Is(err, sql.ErrNoRows) {
+		return id, nil
+	}
+	return 0, err
+}
+
+// invalidateCaches drops the cached current bindings and estate addresses.
+func (s *Store) invalidateCaches() {
+	s.cacheMu.Lock()
+	s.cacheGen++
+	s.bindingsCache, s.bindingsValid = nil, false
+	s.estateCache, s.estateValid = nil, false
+	s.cacheMu.Unlock()
 }
 
 // ResolveAddress returns the binding of ip active at at. Ties break by higher
@@ -200,12 +254,20 @@ func (s *Store) ListRouteEdges(ctx context.Context) ([]plugin.RouteEdge, error) 
 
 // ListCurrentBindings returns the most recent binding period of each
 // (entity_id, ip) pair, ordered by priority DESC, last_seen DESC, then ip and
-// entity id so the order is deterministic.
+// entity id so the order is deterministic. The result is cached until the next
+// UpsertBindings or UpsertEntities; callers get their own copy.
 func (s *Store) ListCurrentBindings(ctx context.Context) ([]plugin.AddressBinding, error) {
+	s.cacheMu.RLock()
+	if s.bindingsValid {
+		out := slices.Clone(s.bindingsCache)
+		s.cacheMu.RUnlock()
+		return out, nil
+	}
+	gen := s.cacheGen
+	s.cacheMu.RUnlock()
+
 	rows, err := s.r.QueryContext(ctx, `SELECT entity_id, ip, mac, hostname, iface, source, priority, first_seen, last_seen
-		FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY entity_id, ip ORDER BY last_seen DESC, priority DESC, id DESC) AS rn
-			FROM address_bindings)
-		WHERE rn = 1
+		FROM current_address_bindings
 		ORDER BY priority DESC, last_seen DESC, ip ASC, entity_id ASC`)
 	if err != nil {
 		return nil, err
@@ -221,5 +283,13 @@ func (s *Store) ListCurrentBindings(ctx context.Context) ([]plugin.AddressBindin
 		b.FirstSeen, b.LastSeen = fromNS(first), fromNS(last)
 		out = append(out, b)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.cacheMu.Lock()
+	if s.cacheGen == gen {
+		s.bindingsCache, s.bindingsValid = slices.Clone(out), true
+	}
+	s.cacheMu.Unlock()
+	return out, nil
 }

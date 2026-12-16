@@ -594,7 +594,10 @@ func (s *Service) autoEnforce(ctx context.Context, r plugin.SecurityRule, inc pl
 	if d, ok, err := s.activeDecision(ctx, inc.Target, r.Action); err != nil {
 		return err
 	} else if ok {
-		return s.store.UpdateIncidentStatus(ctx, inc.ID, plugin.IncidentEnforced, d.ID, "")
+		if err := s.store.UpdateIncidentStatus(ctx, inc.ID, plugin.IncidentEnforced, d.ID, ""); err != nil {
+			return err
+		}
+		return s.closeSiblingIncidents(ctx, inc, d, plugin.IncidentEnforced)
 	}
 	now := s.now()
 	if !s.breaker.Allow(r.ID, now) {
@@ -620,5 +623,8 @@ func (s *Service) autoEnforce(ctx context.Context, r plugin.SecurityRule, inc pl
 	if err != nil {
 		return err
 	}
-	return s.store.UpdateIncidentStatus(ctx, inc.ID, plugin.IncidentEnforced, d.ID, "")
+	if err := s.store.UpdateIncidentStatus(ctx, inc.ID, plugin.IncidentEnforced, d.ID, ""); err != nil {
+		return err
+	}
+	return s.closeSiblingIncidents(ctx, inc, d, plugin.IncidentEnforced)
 }
