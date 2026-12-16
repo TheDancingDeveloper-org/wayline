@@ -218,7 +218,7 @@ describe("Domains & Request Trace drawer", () => {
 
   it("opens the drawer with a hop-by-hop timeline and switches traces", async () => {
     at(<Domains />);
-    await userEvent.click(await screen.findByRole("button", { name: /blog\.example\.test/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /^blog\.example\.test/ }));
     const hops = await screen.findAllByTestId("trace-hop");
     expect(hops).toHaveLength(3);
     expect(hops[0]).toHaveTextContent("CF-Ray");
@@ -228,7 +228,7 @@ describe("Domains & Request Trace drawer", () => {
 
   it("shows several traces for a busy domain and opens the selected one", async () => {
     at(<Domains />);
-    await userEvent.click(await screen.findByRole("button", { name: /app\.example\.test/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /^app\.example\.test/ }));
     expect(await screen.findAllByTestId("trace-hop")).toHaveLength(3);
     await userEvent.click(screen.getByRole("tab", { name: /\/login/ }));
     const hops = screen.getAllByTestId("trace-hop");

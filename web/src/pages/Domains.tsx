@@ -6,7 +6,7 @@ import { api } from "../api";
 import { Async } from "../components/Async";
 import { ThreatBadge } from "../components/Threat";
 import { RangeSelect } from "../components/RangeSelect";
-import { RequestTraceDrawer } from "../components/RequestTraceDrawer";
+import { RequestTraceDrawer, type DrawerTab } from "../components/RequestTraceDrawer";
 import { ago, num } from "../format";
 import { useLoad } from "../hooks";
 import type { DomainSummary, Entity, EntitiesResponse, RangeKey, RequestTrace, SecurityIncident } from "../types";
@@ -83,6 +83,7 @@ export function Domains() {
   const [params] = useSearchParams();
   const [filter, setFilter] = useState("");
   const [openHost, setOpenHost] = useState<string | null>(params.get("host"));
+  const [openTab, setOpenTab] = useState<DrawerTab>("traces");
   const [traceId, setTraceId] = useState<string | null>(null);
   const [flaggedOnly, setFlaggedOnly] = useState(false);
 
@@ -140,30 +141,41 @@ export function Domains() {
                     const blocked = new Set(flagged.map((i) => i.target).filter((t) => decisions.some((x) => x.target === t)));
                     return (
                       <li key={d.host} className="rounded-lg border" data-testid="domain-row">
-                        <button
-                          type="button"
-                          className="flex w-full flex-wrap items-center justify-between gap-3 p-3 text-left"
-                          onClick={() => {
-                            setTraceId(null);
-                            setOpenHost(d.host);
-                          }}
-                        >
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2 font-medium">
-                              {d.host}
-                              {flagged.length > 0 && (
-                                <ThreatBadge
-                                  action={`${flagged.length} flagged`}
-                                  title={`Flagged sources: ${[...new Set(flagged.map((i) => i.target))].join(", ")}${blocked.size ? ` (${blocked.size} blocked)` : ""}`}
-                                />
-                              )}
+                        <div className="flex flex-wrap items-center justify-between gap-3 p-3">
+                          <button
+                            type="button"
+                            className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-3 text-left"
+                            onClick={() => {
+                              setTraceId(null);
+                              setOpenTab("traces");
+                              setOpenHost(d.host);
+                            }}
+                          >
+                            <div>
+                              <div className="font-medium">{d.host}</div>
+                              <div className="text-xs text-muted-foreground">
+                                {num(d.requests)} requests · last seen {ago(d.last_seen)}
+                              </div>
                             </div>
-                            <div className="text-xs text-muted-foreground">
-                              {num(d.requests)} requests · last seen {ago(d.last_seen)}
-                            </div>
-                          </div>
-                          <Breakdown d={d} />
-                        </button>
+                            <Breakdown d={d} />
+                          </button>
+                          {flagged.length > 0 && (
+                            <button
+                              type="button"
+                              aria-label={`View ${flagged.length} flagged events for ${d.host}`}
+                              onClick={() => {
+                                setTraceId(null);
+                                setOpenTab("flagged");
+                                setOpenHost(d.host);
+                              }}
+                            >
+                              <ThreatBadge
+                                action={`${flagged.length} flagged`}
+                                title={`Flagged sources: ${[...new Set(flagged.map((i) => i.target))].join(", ")}${blocked.size ? ` (${blocked.size} blocked)` : ""}`}
+                              />
+                            </button>
+                          )}
+                        </div>
                         <div className="flex flex-wrap items-center gap-1 border-t px-3 py-2 text-sm" aria-label={`Route for ${d.host}`}>
                           {chain.length === 0 && observed.length > 0 ? (
                             <>
@@ -200,6 +212,9 @@ export function Domains() {
                 entities={topo.entities}
                 selectedId={traceId}
                 onSelect={setTraceId}
+                incidents={openHost ? incidentsFor(openHost, incidents) : []}
+                decisions={decisions}
+                initialTab={openTab}
                 onClose={() => setOpenHost(null)}
               />
             </>
