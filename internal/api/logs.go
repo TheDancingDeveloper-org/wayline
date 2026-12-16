@@ -36,14 +36,17 @@ func logFilter(r *http.Request) (logbuf.Filter, string) {
 	return f, ""
 }
 
-// intParam reads a positive integer query value, clamped to max.
-func intParam(r *http.Request, name string, def, max int) (int, string) {
+// intParam reads an integer query value of at least lo, clamped to max.
+func intParam(r *http.Request, name string, def, lo, max int) (int, string) {
 	v := r.URL.Query().Get(name)
 	if v == "" {
 		return def, ""
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil || n < 1 {
+	if err != nil || n < lo {
+		if lo == 0 {
+			return 0, name + " must be a non-negative integer"
+		}
 		return 0, name + " must be a positive integer"
 	}
 	return min(n, max), ""
@@ -53,7 +56,7 @@ func intParam(r *http.Request, name string, def, max int) (int, string) {
 func (s *Server) logsList(w http.ResponseWriter, r *http.Request) {
 	f, msg := logFilter(r)
 	if msg == "" {
-		f.Limit, msg = intParam(r, "limit", logsDefaultLimit, logsMaxLimit)
+		f.Limit, msg = intParam(r, "limit", logsDefaultLimit, 1, logsMaxLimit)
 	}
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
@@ -78,7 +81,7 @@ func (s *Server) logsStream(w http.ResponseWriter, r *http.Request) {
 	f, msg := logFilter(r)
 	var tail int
 	if msg == "" {
-		tail, msg = intParam(r, "tail", logsDefaultTail, logsMaxTail)
+		tail, msg = intParam(r, "tail", logsDefaultTail, 0, logsMaxTail)
 	}
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
@@ -94,9 +97,12 @@ func (s *Server) logsStream(w http.ResponseWriter, r *http.Request) {
 	live, cancel := s.logs.Subscribe(256)
 	defer cancel()
 	lastSeq := s.logs.LastSeq()
-	f.Limit = tail
-	backfill := s.logs.Recent(f)
-	f.Limit = 0
+	var backfill []logbuf.Entry
+	if tail > 0 { // a zero Limit means unlimited, so tail=0 skips the backfill
+		f.Limit = tail
+		backfill = s.logs.Recent(f)
+		f.Limit = 0
+	}
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
