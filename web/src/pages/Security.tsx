@@ -12,7 +12,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { DashboardMetricCard } from "@braedonsaunders/appkit-dashboard/primitives";
-import { AlertTriangle, ExternalLink, Gavel, Info, Lock, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, BellOff, EyeOff, ExternalLink, Gavel, Info, Lock, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
@@ -20,6 +20,7 @@ import { Async } from "../components/Async";
 import { safeHttpUrl } from "../components/EntityAnnotations";
 import { bySeverityThenRecent, Impacted, isMultiDomain, SeverityBadges } from "../components/Impact";
 import { HostIp } from "../components/HostIp";
+import { IgnoreFormDialog, IgnoresPanel, ignoreDraftFromIncident, saveIgnore, type IgnoreDraft, type IgnoreOps } from "../components/IgnoresPanel";
 import { EnforcerCards, ExternalRules, When } from "../components/RulesPanel";
 import { ttlLeft } from "../components/Threat";
 import { dateTime, num } from "../format";
@@ -28,6 +29,9 @@ import type {
   AllowlistEntry,
   EnforcerStatus,
   EnforcementReceipt,
+  IgnoreApplyResult,
+  SecurityIgnoreRule,
+  UpdateIgnoreRuleRequest,
   IncidentActionName,
   IncidentStatus,
   RuleMode,
@@ -40,8 +44,8 @@ import type {
   SecurityRule,
 } from "../types";
 
-type TabKey = "incidents" | "decisions" | "rules" | "allowlist";
-const TAB_KEYS: readonly TabKey[] = ["incidents", "decisions", "rules", "allowlist"];
+type TabKey = "incidents" | "decisions" | "rules" | "ignores" | "allowlist";
+const TAB_KEYS: readonly TabKey[] = ["incidents", "decisions", "rules", "ignores", "allowlist"];
 /** Permanent decisions (ttl_sec 0) never lapse; only a revoke or allowlist lifts them. */
 const PERMANENT = 0;
 const TTL_CHOICES = [
@@ -231,6 +235,10 @@ function IncidentActions({ inc, act, onDone, compact = false }: { inc: SecurityI
   const block = (ttl: number, label: string) => run(() => act.blockIncident(inc, ttl), `Blocked ${inc.target} ${label}`, incidentEdit(inc, "approve") as Edit<never>);
   const dismiss = () => run(() => api.security.incidentAction(inc.id, { action: "dismiss" }), "Incident dismissed", incidentEdit(inc, "dismiss") as Edit<never>);
   const allow = () => run(() => api.security.incidentAction(inc.id, { action: "allowlist" }), `${inc.target} allowlisted`, incidentEdit(inc, "allowlist") as Edit<never>);
+  const ignore = () => {
+    act.ignore(inc);
+    onDone?.();
+  };
   if (compact) {
     return (
       <span className="inline-flex items-center gap-1" role="group" aria-label={`Actions for ${inc.target}`}>
@@ -242,6 +250,9 @@ function IncidentActions({ inc, act, onDone, compact = false }: { inc: SecurityI
         </Button>
         <Button size="sm" variant="outline" aria-label={`Allow ${inc.target}`} title="Allowlist this address" onClick={allow}>
           Allow
+        </Button>
+        <Button size="sm" variant="outline" aria-label={`Ignore ${inc.target}`} title="Create an ignore rule from this incident" onClick={ignore}>
+          Ignore…
         </Button>
       </span>
     );
@@ -265,6 +276,10 @@ function IncidentActions({ inc, act, onDone, compact = false }: { inc: SecurityI
       </Button>
       <Button size="sm" variant="outline" onClick={allow}>
         Allowlist
+      </Button>
+      <Button size="sm" variant="outline" aria-label={`Ignore ${inc.target}`} title="Create an ignore rule from this incident" onClick={ignore}>
+        <EyeOff size={13} aria-hidden />
+        <span className="ml-1">Ignore…</span>
       </Button>
     </div>
   );
@@ -749,7 +764,7 @@ function AllowlistTab({ entries, act }: { entries: AllowlistEntry[]; act: Action
           Add to allowlist
         </Button>
       </form>
-      <p className="text-sm text-muted-foreground">Allowlisted addresses are never blocked. Adding one also revokes any active block that overlaps it.</p>
+      <p className="text-sm text-muted-foreground">Allowlisted addresses are never blocked. Adding one also revokes any active block that overlaps it. To only quiet noisy incidents without protecting an address, use an ignore rule on the Ignores tab.</p>
       <Table label="Allowlist">
         <thead>
           <tr>
@@ -870,6 +885,8 @@ interface Actions {
   run: <R>(fn: () => Promise<R>, success: string, edit?: Edit<R>) => Promise<boolean>;
   /** Blocks an incident's target for a chosen time, then marks the incident approved. */
   blockIncident: (inc: SecurityIncident, ttlSec: number) => Promise<{ incident: SecurityIncident; decision?: SecurityDecision }>;
+  /** Opens the ignore-rule form pre-filled from an incident. */
+  ignore: (inc: SecurityIncident) => void;
 }
 
 const replaceById = <T extends { id: string }>(xs: T[], x: T): T[] => xs.map((o) => (o.id === x.id ? x : o));
@@ -909,6 +926,60 @@ const revokeEdit = (dec: SecurityDecision): Edit<SecurityDecision> => ({
   revert: ["decisions"],
 });
 
+const dismissIncidents = (d: SecurityData, ids: string[]): SecurityData => {
+  const open = d.incidents.filter((i) => ids.includes(i.id) && i.status === "open").length;
+  return {
+    ...d,
+    incidents: d.incidents.map((i) => (ids.includes(i.id) && i.status === "open" ? { ...i, status: "dismissed" as const } : i)),
+    overview: { ...d.overview, open_incidents: Math.max(0, d.overview.open_incidents - open) },
+  };
+};
+
+const withIgnoreCount = (d: SecurityData, ignores: SecurityIgnoreRule[]): SecurityData => ({ ...d, ignores, overview: { ...d.overview, ignore_rules_count: ignores.length } });
+
+/** A new rule: the source incident disappears from the open list at once; the server's count and a reload settle the rest. */
+const createIgnoreEdit = (incidentId: string | undefined, dismissesSource: boolean): Edit<{ ignore: SecurityIgnoreRule; dismissed_count: number }> => {
+  const early = dismissesSource && incidentId !== undefined;
+  return {
+    optimistic: early ? (d) => dismissIncidents(d, [incidentId]) : undefined,
+    apply: (d, res) => {
+      const next = withIgnoreCount(d, [res.ignore, ...d.ignores.filter((x) => x.id !== res.ignore.id)]);
+      const extra = res.dismissed_count - (early ? 1 : 0);
+      return extra > 0 ? { ...next, overview: { ...next.overview, open_incidents: Math.max(0, next.overview.open_incidents - extra) } } : next;
+    },
+    revert: ["incidents", "overview", "ignores"],
+  };
+};
+
+const ignoreEdit = (id: string, patch: UpdateIgnoreRuleRequest): Edit<SecurityIgnoreRule> => {
+  const { clear_expires_at, ...fields } = patch;
+  return {
+    optimistic: (d) => ({
+      ...d,
+      ignores: d.ignores.map((r) => {
+        if (r.id !== id) return r;
+        const next = { ...r, ...fields };
+        if (clear_expires_at) delete next.expires_at;
+        return next;
+      }),
+    }),
+    apply: (d, rule) => (rule?.id ? { ...d, ignores: replaceById(d.ignores, rule) } : d),
+    revert: ["ignores"],
+  };
+};
+
+const deleteIgnoreEdit = (id: string): Edit<{ deleted: boolean }> => ({
+  optimistic: (d) => withIgnoreCount(d, d.ignores.filter((r) => r.id !== id)),
+  revert: ["ignores", "overview"],
+});
+
+const applyIgnoreEdit = (id: string): Edit<IgnoreApplyResult> => ({
+  apply: (d, res) => {
+    const next = dismissIncidents(d, res.incident_ids);
+    return { ...next, ignores: next.ignores.map((r) => (r.id === id ? { ...r, match_count: r.match_count + res.dismissed_count, last_matched_at: res.dismissed_count > 0 ? new Date().toISOString() : r.last_matched_at } : r)) };
+  },
+});
+
 interface SecurityData {
   overview: SecurityOverview;
   incidents: SecurityIncident[];
@@ -917,6 +988,7 @@ interface SecurityData {
   externalRules: ExternalSecurityRule[];
   detectorEnabled: boolean;
   allowlist: AllowlistEntry[];
+  ignores: SecurityIgnoreRule[];
   enforcers: EnforcerStatus[];
 }
 
@@ -932,12 +1004,13 @@ export function Security() {
   useEffect(() => setTab(urlTab), [urlTab]);
   const state = useLoad<SecurityData>(
     async () => {
-      const [overview, incidents, decisions, rules, allowlist, enforcers] = await Promise.all([
+      const [overview, incidents, decisions, rules, allowlist, ignores, enforcers] = await Promise.all([
         api.security.overview(),
         api.security.incidents(),
         api.security.decisions(),
         api.security.rules(),
         api.security.allowlist(),
+        api.security.ignores(),
         api.security.enforcers(),
       ]);
       return {
@@ -948,6 +1021,7 @@ export function Security() {
         externalRules: rules.external_rules ?? [],
         detectorEnabled: rules.detector_enabled,
         allowlist: allowlist.allowlist,
+        ignores: ignores.ignores,
         enforcers: enforcers.enforcers,
       };
     },
@@ -955,7 +1029,36 @@ export function Security() {
     15_000,
   );
 
+  const [incidentDraft, setIncidentDraft] = useState<IgnoreDraft>();
+
+  const ignoreOps: IgnoreOps = {
+    create: (req, incidentId) => act.run(() => api.security.createIgnore(req), `Ignore rule "${req.name}" created`, createIgnoreEdit(incidentId, !!req.apply_existing && req.enabled !== false)),
+    update: (id, patch) => act.run(() => api.security.updateIgnore(id, patch), "Ignore rule updated", ignoreEdit(id, patch)),
+    remove: (rule) => act.run(() => api.security.deleteIgnore(rule.id), `Ignore rule "${rule.name}" deleted`, deleteIgnoreEdit(rule.id)),
+    apply: async (rule, dryRun) => {
+      if (dryRun) {
+        try {
+          return await api.security.applyIgnore(rule.id, true);
+        } catch (e) {
+          toast.error(errMsg(e));
+          return undefined;
+        }
+      }
+      const box: { res?: IgnoreApplyResult } = {};
+      const ok = await act.run(
+        async () => {
+          box.res = await api.security.applyIgnore(rule.id, false);
+          return box.res;
+        },
+        `Applied "${rule.name}" to open incidents`,
+        applyIgnoreEdit(rule.id),
+      );
+      return ok ? box.res : undefined;
+    },
+  };
+
   const act: Actions = {
+    ignore: (inc) => setIncidentDraft(ignoreDraftFromIncident(inc)),
     run: async (fn, success, edit) => {
       const before = state.data;
       if (edit?.optimistic) state.mutate(edit.optimistic);
@@ -1033,10 +1136,11 @@ export function Security() {
                 </div>
               )}
               <PolicyBar minSeverity={o.auto_block_min_severity ?? "medium"} autoUnblock={o.auto_unblock ?? true} act={act} />
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
                 <DashboardMetricCard label="Active decisions" icon={<Gavel size={16} />} value={num(o.active_decisions)} detail="blocked or challenged now" tone={o.active_decisions > 0 ? "warning" : "success"} />
                 <DashboardMetricCard label="Open incidents" icon={<ShieldAlert size={16} />} value={num(o.open_incidents)} detail="awaiting a decision" tone={o.open_incidents > 0 ? "warning" : "success"} />
                 <DashboardMetricCard label="Pending approvals" icon={<AlertTriangle size={16} />} value={num(o.pending_approvals)} detail="rules in approve mode" tone={o.pending_approvals > 0 ? "info" : "success"} />
+                <DashboardMetricCard label="Ignore rules" icon={<BellOff size={16} />} value={num(o.ignore_rules_count ?? d.ignores.length)} detail="suppress known-noisy incidents" tone="primary" />
                 <DashboardMetricCard
                   label="Healthy enforcers"
                   icon={<ShieldCheck size={16} />}
@@ -1050,6 +1154,7 @@ export function Security() {
                   { value: "incidents", label: "Incidents" },
                   { value: "decisions", label: "Active Decisions" },
                   { value: "rules", label: "Rules & Enforcers" },
+                  { value: "ignores", label: "Ignores" },
                   { value: "allowlist", label: "Allowlist" },
                 ]}
                 value={tab}
@@ -1065,7 +1170,9 @@ export function Security() {
                   }}
                 />}
               {tab === "rules" && <RulesTab rules={d.rules} externalRules={d.externalRules} detectorEnabled={d.detectorEnabled} enforcers={d.enforcers} tripped={o.breaker_tripped} act={act} />}
+              {tab === "ignores" && <IgnoresPanel rules={d.ignores} ops={ignoreOps} />}
               {tab === "allowlist" && <AllowlistTab entries={d.allowlist} act={act} />}
+              <IgnoreFormDialog draft={incidentDraft} onClose={() => setIncidentDraft(undefined)} onSave={(dr, req) => saveIgnore(ignoreOps, dr, req)} />
             </>
           );
         }}

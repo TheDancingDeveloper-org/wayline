@@ -5,6 +5,10 @@ import type {
   AllowlistEntry,
   Anomaly,
   BlockRequest,
+  CreateIgnoreRuleRequest,
+  IgnoreApplyResult,
+  SecurityIgnoreRule,
+  UpdateIgnoreRuleRequest,
   EnforcerStatus,
   IncidentActionName,
   SecurityDecision,
@@ -155,6 +159,12 @@ export const api = {
     allowlist: () => get<{ allowlist: AllowlistEntry[] }>("security/allowlist"),
     addAllowlist: (cidr: string, comment: string) => request<AllowlistEntry>("POST", "security/allowlist", {}, { cidr, comment }),
     deleteAllowlist: (id: string) => request<{ deleted: boolean }>("DELETE", `security/allowlist/${encodeURIComponent(id)}`),
+    ignores: () => get<{ ignores: SecurityIgnoreRule[] }>("security/ignores"),
+    createIgnore: (b: CreateIgnoreRuleRequest) => request<{ ignore: SecurityIgnoreRule; dismissed_count: number }>("POST", "security/ignores", {}, b),
+    updateIgnore: (id: string, patch: UpdateIgnoreRuleRequest) => request<SecurityIgnoreRule>("PATCH", `security/ignores/${encodeURIComponent(id)}`, {}, patch),
+    deleteIgnore: (id: string) => request<{ deleted: boolean }>("DELETE", `security/ignores/${encodeURIComponent(id)}`),
+    applyIgnore: (id: string, dryRun: boolean) =>
+      request<IgnoreApplyResult>("POST", `security/ignores/${encodeURIComponent(id)}/apply`, { dry_run: dryRun }),
     enforcers: () => get<{ enforcers: EnforcerStatus[] }>("security/enforcers"),
   },
 };
