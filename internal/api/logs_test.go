@@ -206,7 +206,7 @@ func TestLogsStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" ||
 		resp.Header.Get("Cache-Control") != "no-cache" || resp.Header.Get("X-Accel-Buffering") != "no" {
 		t.Fatalf("status %d headers %v", resp.StatusCode, resp.Header)
@@ -280,9 +280,41 @@ func TestLogsStream(t *testing.T) {
 
 func TestLogsStreamBadParams(t *testing.T) {
 	f := newLogsFixture(t)
-	for _, q := range []string{"?tail=0", "?level=nope", "?exclude_ingest=zz"} {
+	for _, q := range []string{"?tail=-1", "?tail=x", "?level=nope", "?exclude_ingest=zz"} {
 		if r := f.get("/api/v1/logs/stream"+q, operatorToken); r.Code != 400 {
 			t.Errorf("%s: %d", q, r.Code)
 		}
+	}
+}
+
+func TestLogsStreamTailZero(t *testing.T) {
+	f := newLogsFixture(t)
+	f.log.Info("old1")
+	f.log.Info("old2")
+	ts := httptest.NewServer(f.srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", ts.URL+"/api/v1/logs/stream?tail=0", nil)
+	req.Header.Set("Authorization", "Bearer "+operatorToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != 200 {
+		t.Fatalf("tail=0: status %d", resp.StatusCode)
+	}
+	entries := make(chan logbuf.Entry, 16)
+	go readEvents(t, bufio.NewScanner(resp.Body), entries, make(chan struct{}, 4))
+	f.log.Info("live only")
+	select {
+	case e, ok := <-entries:
+		if !ok || e.Msg != "live only" {
+			t.Fatalf("first event = %+v (ok=%v), want the live entry with no backfill", e, ok)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no live entry")
 	}
 }

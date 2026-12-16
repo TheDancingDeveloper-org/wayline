@@ -87,8 +87,9 @@ func TestSlowSubscriberDoesNotBlock(t *testing.T) {
 	}
 	cancelSlow()
 	cancelSlow() // idempotent
-	if _, ok := <-slow; !ok {
-		// drained the buffered entry or saw close; either way channel ends
+	<-slow       // the one buffered entry
+	if _, ok := <-slow; ok {
+		t.Error("slow channel should be closed after unsubscribe")
 	}
 	b.Append(Entry{Msg: "after unsubscribe"})
 }
