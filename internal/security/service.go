@@ -76,6 +76,11 @@ func New(o Options) (*Service, error) {
 			s.disp.Now = o.Now
 		}
 	}
+	for _, ig := range cfg.Ignores {
+		if _, err := configIgnore(ig); err != nil {
+			return nil, fmt.Errorf("security.ignores %q: %w", ig.Slug, err)
+		}
+	}
 	s.gate = &SafetyGate{Bindings: o.Store, Allowlist: o.Store, Protected: cfg.ProtectedCIDRs}
 	return s, nil
 }
@@ -153,6 +158,9 @@ func (s *Service) UpdatePolicy(ctx context.Context, patch plugin.SecurityPolicyP
 // Seed stores the configured allowlist and, when the detector is enabled, the
 // built-in rules. Existing rules keep what the operator changed.
 func (s *Service) Seed(ctx context.Context) error {
+	if err := s.seedIgnores(ctx); err != nil {
+		return err
+	}
 	for _, p := range s.cfg.Allowlist {
 		if _, err := s.store.AddAllowlist(ctx, plugin.AllowlistEntry{CIDR: p.String(), Source: plugin.SourceConfig,
 			Comment: "from the security.allowlist setting"}); err != nil {
@@ -609,7 +617,7 @@ func (s *Service) Overview(ctx context.Context) (plugin.SecurityOverview, error)
 		return plugin.SecurityOverview{}, err
 	}
 	pol := s.Policy(ctx)
-	o := plugin.SecurityOverview{ActiveDecisions: c.ActiveDecisions, OpenIncidents: c.OpenIncidents,
+	o := plugin.SecurityOverview{IgnoreRulesCount: c.IgnoreRules, ActiveDecisions: c.ActiveDecisions, OpenIncidents: c.OpenIncidents,
 		PendingApprovals: c.PendingApprovals, AllowlistCount: c.Allowlist, BreakerTripped: s.breaker.TrippedRules(s.now()),
 		AutoUnblock: pol.AutoUnblock, AutoBlockMinSeverity: pol.AutoBlockMinSeverity}
 	for _, e := range s.disp.Statuses() {

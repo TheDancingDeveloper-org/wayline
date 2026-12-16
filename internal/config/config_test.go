@@ -370,3 +370,35 @@ func TestEnrichPTR(t *testing.T) {
 		t.Fatal("bad ptr_ttl accepted")
 	}
 }
+
+func TestSecurityIgnoresParse(t *testing.T) {
+	c, err := Loader{}.Parse([]byte(`security:
+  ignores:
+    - id: k3s-local
+      name: Local k3s traffic
+      incident_source: falco-rules
+      target_cidrs: ["10.42.0.0/16"]
+      dest_ports: [6443]
+      expires_at: "2031-01-02T03:04:05Z"
+    - id: off
+      name: Off
+      enabled: false
+      rule_id: "sigma:*"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ig := c.Security.Ignores
+	if len(ig) != 2 || ig[0].Slug != "k3s-local" || !ig[0].Enabled || ig[0].ExpiresAt == nil || ig[0].DestPorts[0] != 6443 || ig[1].Enabled {
+		t.Fatalf("ignores = %+v", ig)
+	}
+	for name, y := range map[string]string{
+		"bad slug":   "security:\n  ignores:\n    - id: Bad Slug\n      name: x\n",
+		"dup slug":   "security:\n  ignores:\n    - id: a\n      name: x\n    - id: a\n      name: y\n",
+		"bad expiry": "security:\n  ignores:\n    - id: a\n      name: x\n      expires_at: soon\n",
+	} {
+		if _, err := (Loader{}).Parse([]byte(y)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

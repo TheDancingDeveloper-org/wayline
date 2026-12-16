@@ -74,7 +74,7 @@ func TestMigration7BackfillsCurrentBindings(t *testing.T) {
 	// Put the database back to its pre-migration-7 shape, with history.
 	for _, q := range []string{
 		`DROP TABLE current_address_bindings`,
-		`DELETE FROM schema_migrations WHERE version = 7`,
+		`DELETE FROM schema_migrations WHERE version >= 7`, // later migrations re-run too, and are idempotent
 		`INSERT INTO address_bindings (entity_id, ip, source, priority, hostname, first_seen, last_seen) VALUES
 			('e1', '10.0.0.1', 'dhcp', 1, 'old', 100, 200),
 			('e1', '10.0.0.1', 'dhcp', 1, 'new', 300, 400),
