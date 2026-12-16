@@ -16,6 +16,7 @@ import (
 	"github.com/TheDancingDeveloper-org/wayline/internal/config"
 	"github.com/TheDancingDeveloper-org/wayline/internal/correlator"
 	"github.com/TheDancingDeveloper-org/wayline/internal/enrich"
+	"github.com/TheDancingDeveloper-org/wayline/internal/logbuf"
 	"github.com/TheDancingDeveloper-org/wayline/internal/model"
 	"github.com/TheDancingDeveloper-org/wayline/internal/security"
 	"github.com/TheDancingDeveloper-org/wayline/pkg/plugin"
@@ -39,6 +40,8 @@ type Options struct {
 	// PTR resolves reverse-DNS names for addresses in responses. Nil serves
 	// no PTR names.
 	PTR *enrich.PTR
+	// Logs backs /api/v1/logs and /api/v1/logs/stream. Nil serves no entries.
+	Logs *logbuf.Buffer
 }
 
 // Server serves the API.
@@ -52,11 +55,13 @@ type Server struct {
 	sec            *security.Service
 	secStore       plugin.SecurityStore
 	ptrCache       *enrich.PTR
+	logs           *logbuf.Buffer
+	logKeepalive   time.Duration // SSE keepalive interval; zero means 15s
 }
 
 // New builds a Server.
 func New(o Options) *Server {
-	s := &Server{cfg: o.Config, store: o.Store, log: o.Logger, ui: o.UI, now: o.Now, ptrCache: o.PTR}
+	s := &Server{cfg: o.Config, store: o.Store, log: o.Logger, ui: o.UI, now: o.Now, ptrCache: o.PTR, logs: o.Logs}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -116,6 +121,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/plugins/register", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.registerPlugin)))
 	mux.Handle("POST /api/v1/agents/heartbeat", s.requireScoped(plugin.TokenAgent)(http.HandlerFunc(s.heartbeat)))
 
+	mux.Handle("GET /api/v1/logs", op(http.HandlerFunc(s.logsList)))
+	mux.Handle("GET /api/v1/logs/stream", op(http.HandlerFunc(s.logsStream)))
+
 	s.routeSecurity(mux, op)
 
 	// Every other /api/ path is a JSON 404 that still demands auth first,
@@ -137,6 +145,10 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status int
 }
+
+// Unwrap lets http.NewResponseController reach the underlying writer's
+// Flush and SetWriteDeadline through the request-logging middleware.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code
