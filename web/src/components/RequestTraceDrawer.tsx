@@ -1,7 +1,76 @@
 import { Badge, Drawer } from "@braedonsaunders/appkit-ui";
 import { ArrowDown } from "lucide-react";
+import { useState } from "react";
 import { ago, time } from "../format";
-import type { Entity, RequestTrace, TraceHop } from "../types";
+import type { Entity, IncidentStatus, RequestTrace, SecurityDecision, SecurityIncident, TraceHop } from "../types";
+import { SeverityBadges } from "./Impact";
+import { HostIp } from "./HostIp";
+import { decisionFor } from "./Threat";
+
+export type DrawerTab = "traces" | "flagged";
+
+const incidentStatusVariant = (s: IncidentStatus): "destructive" | "success" | "secondary" | "info" | "warning" =>
+  s === "open" ? "destructive" : s === "enforced" ? "success" : s === "approved" ? "info" : "secondary";
+
+const dateTime = (iso: string): string => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+};
+
+function FlaggedIncident({ inc, host, blocked }: { inc: SecurityIncident; host: string; blocked: boolean }) {
+  const ip = inc.target.split("/")[0]!;
+  return (
+    <li className="flex flex-col gap-2 rounded-lg border p-3 text-sm" data-testid="flagged-incident">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <SeverityBadges severity={inc.severity} domains={inc.domains} />
+        <Badge variant={incidentStatusVariant(inc.status)}>{inc.status}</Badge>
+        {blocked && <Badge variant="destructive">Blocked</Badge>}
+        <span className="font-mono text-xs">{inc.rule_id}</span>
+        <span className="text-xs text-muted-foreground">
+          {inc.category} · {inc.source}
+        </span>
+      </div>
+      <div>
+        <HostIp ip={inc.target} host={inc.target_host} />
+      </div>
+      <p>{inc.summary}</p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-muted-foreground">
+        <dt>Hits</dt>
+        <dd>{inc.hit_count}</dd>
+        <dt>First seen</dt>
+        <dd>
+          {dateTime(inc.first_seen)} ({ago(inc.first_seen)})
+        </dd>
+        <dt>Last seen</dt>
+        <dd>
+          {dateTime(inc.last_seen)} ({ago(inc.last_seen)})
+        </dd>
+        {inc.hosts && inc.hosts.length > 0 && (
+          <>
+            <dt>Hosts</dt>
+            <dd>{inc.hosts.join(", ")}</dd>
+          </>
+        )}
+        <dt>Sample paths</dt>
+        <dd className="flex flex-wrap gap-1">
+          {inc.sample_paths.length === 0 ? "–" : inc.sample_paths.map((p) => (
+            <code key={p} className="rounded bg-muted px-1 py-0.5 text-xs text-foreground">
+              {p}
+            </code>
+          ))}
+        </dd>
+      </dl>
+      <div className="flex gap-3 text-xs">
+        <a className="underline" href={`/security?q=${encodeURIComponent(host)}&status=all`}>
+          Open in Security
+        </a>
+        <a className="underline" href={`/flows?ip=${encodeURIComponent(ip)}`}>
+          View flows
+        </a>
+      </div>
+    </li>
+  );
+}
 
 const joinLabel: Record<string, string> = {
   cf_ray: "CF-Ray",
@@ -97,6 +166,9 @@ export function RequestTraceDrawer({
   selectedId,
   onSelect,
   onClose,
+  incidents = [],
+  decisions = [],
+  initialTab,
 }: {
   host: string | null;
   traces: RequestTrace[];
@@ -104,7 +176,15 @@ export function RequestTraceDrawer({
   selectedId: string | null;
   onSelect: (id: string) => void;
   onClose: () => void;
+  incidents?: SecurityIncident[];
+  decisions?: SecurityDecision[];
+  initialTab?: DrawerTab;
 }) {
+  const [pick, setPick] = useState<{ key: string; tab: DrawerTab } | null>(null);
+  const key = `${host}|${initialTab ?? ""}`;
+  const hasFlagged = incidents.length > 0;
+  const fallback: DrawerTab = hasFlagged && (initialTab === "flagged" || (initialTab === undefined && traces.length === 0)) ? "flagged" : "traces";
+  const tab: DrawerTab = hasFlagged ? (pick?.key === key ? pick.tab : fallback) : "traces";
   const byId = new Map(entities.map((e) => [e.id, e]));
   const trace = traces.find((t) => t.id === selectedId) ?? traces[0];
   return (
@@ -115,7 +195,32 @@ export function RequestTraceDrawer({
       title={host ? `Request trace · ${host}` : "Request trace"}
       description={trace ? `${trace.path} · ${trace.id} · ${trace.hops.length} hops` : undefined}
     >
-      {traces.length === 0 ? (
+      {hasFlagged && (
+        <div className="mb-4 flex gap-1" role="tablist" aria-label="Drawer view">
+          {([
+            ["flagged", `Flagged events (${incidents.length})`],
+            ["traces", `Request traces (${traces.length})`],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={tab === id}
+              className="rounded-md border px-3 py-1 text-sm aria-selected:bg-muted aria-selected:font-medium"
+              onClick={() => setPick({ key, tab: id })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {tab === "flagged" ? (
+        <ul className="flex flex-col gap-3" aria-label="Flagged events">
+          {incidents.map((inc) => (
+            <FlaggedIncident key={inc.id} inc={inc} host={host ?? ""} blocked={decisionFor(decisions, inc.target.split("/")[0]!) !== undefined} />
+          ))}
+        </ul>
+      ) : traces.length === 0 ? (
         <p className="text-sm text-muted-foreground">No stitched traces for this domain in the selected range.</p>
       ) : (
         <div className="flex flex-col gap-4">
