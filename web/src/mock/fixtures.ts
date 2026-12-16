@@ -10,6 +10,7 @@ import type {
   FlowsResponse,
   HostSummary,
   HttpEvent,
+  LogEntry,
   MapEdge,
   MapNode,
   MapResponse,
@@ -99,6 +100,25 @@ export const traces: RequestTrace[] = [
 export const httpEvents: HttpEvent[] = [
   { time: ago(1), observer: "caddy", side: "edge", host: "app.example.test", method: "GET", path: "/api/items", status: 200, bytes: 2048, duration_ms: 42, client_ip: "198.51.100.23", upstream_ip: "192.0.2.21", cf_ray: "8a1b2c3d4e5f-AMS" },
   { time: ago(4), observer: "caddy", side: "edge", host: "app.example.test", method: "POST", path: "/login", status: 502, bytes: 120, duration_ms: 3001, client_ip: "198.51.100.99", upstream_ip: "192.0.2.21" },
+];
+
+const logAt = (seq: number, sec: number, level: LogEntry["level"], msg: string, attrs?: Record<string, unknown>): LogEntry => ({
+  seq,
+  time: new Date(Date.now() - sec * 1000).toISOString(),
+  level,
+  msg,
+  attrs,
+});
+
+export const logEntries: LogEntry[] = [
+  logAt(1, 120, "info", "server started", { listen: ":8080" }),
+  logAt(2, 100, "info", "http request", { method: "POST", path: "/api/v1/ingest/flows", status: 202 }),
+  logAt(3, 90, "info", "http request", { method: "GET", path: "/readyz", status: 200 }),
+  logAt(4, 80, "info", "http request", { method: "POST", path: "/api/v1/agents/heartbeat", status: 204 }),
+  logAt(5, 60, "warn", "connector slow", { connector: "edge-proxy", took_ms: 2400 }),
+  logAt(6, 40, "error", "enforcer unreachable", { enforcer: "edge-fw", err: "connection refused" }),
+  logAt(7, 20, "info", "incident opened", { ip: "198.51.100.99", rule: "auth-bruteforce" }),
+  logAt(8, 5, "debug", "retention sweep", { removed: 0 }),
 ];
 
 const flowBase: FlowEvent[] = [
@@ -316,6 +336,21 @@ export async function mockFetch<T>(path: string, q: Query): Promise<T> {
     case "http":
       body = { events: q.host ? httpEvents.filter((e) => e.host === q.host) : httpEvents };
       break;
+    case "logs": {
+      const rank = { debug: 0, info: 1, warn: 2, error: 3 } as const;
+      const min = typeof q.level === "string" && q.level in rank ? rank[q.level as keyof typeof rank] : 0;
+      const needle = typeof q.q === "string" ? q.q.toLowerCase() : "";
+      const noIngest = q.exclude_ingest === true || q.exclude_ingest === "true";
+      const ingest = (e: LogEntry) => /\/api\/v1\/ingest\/|\/readyz|\/api\/v1\/agents\/heartbeat/.test(JSON.stringify(e.attrs ?? {}));
+      const out = logEntries.filter(
+        (e) =>
+          rank[e.level] >= min &&
+          (!needle || `${e.msg} ${JSON.stringify(e.attrs ?? {})}`.toLowerCase().includes(needle)) &&
+          !(noIngest && ingest(e)),
+      );
+      body = { logs: typeof q.limit === "number" ? out.slice(-q.limit) : out };
+      break;
+    }
     case "hosts":
       body = { hosts };
       break;

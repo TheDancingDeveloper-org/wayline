@@ -547,3 +547,20 @@ export interface BlockRequest {
 
 /** Actions POST /security/incidents/{id}/action accepts. */
 export type IncidentActionName = "approve" | "dismiss" | "allowlist";
+
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+export interface LogEntry {
+  seq: number;
+  time: string;
+  level: LogLevel;
+  msg: string;
+  attrs?: Record<string, unknown>;
+}
+
+export interface LogsQuery {
+  limit?: number;
+  level?: LogLevel;
+  q?: string;
+  exclude_ingest?: boolean;
+}
