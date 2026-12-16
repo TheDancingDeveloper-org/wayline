@@ -492,6 +492,57 @@ export interface AllowlistEntry {
   created_at: string;
 }
 
+/** A suppression rule: matching incidents are dismissed instead of raised. Not the allowlist, which keeps an address from being blocked. */
+export interface SecurityIgnoreRule {
+  id: string;
+  name: string;
+  reason: string;
+  enabled: boolean;
+  /** "operator" rules are editable here; "config" rules come from configuration. */
+  source: "operator" | "config";
+  rule_id?: string;
+  incident_source?: string;
+  target_cidrs: string[];
+  host_prefixes: string[];
+  dest_cidrs: string[];
+  dest_ports: number[];
+  domains: string[];
+  path_prefixes: string[];
+  expires_at?: string;
+  match_count: number;
+  last_matched_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Body of POST /security/ignores. */
+export interface CreateIgnoreRuleRequest {
+  name: string;
+  reason?: string;
+  enabled?: boolean;
+  rule_id?: string;
+  incident_source?: string;
+  target_cidrs?: string[];
+  host_prefixes?: string[];
+  dest_cidrs?: string[];
+  dest_ports?: number[];
+  domains?: string[];
+  path_prefixes?: string[];
+  expires_at?: string;
+  /** Also dismiss open incidents the new rule matches. */
+  apply_existing?: boolean;
+}
+
+/** Body of PATCH /security/ignores/{id}: any field of the rule, plus `clear_expires_at` to drop the expiry. */
+export type UpdateIgnoreRuleRequest = Partial<Omit<CreateIgnoreRuleRequest, "apply_existing">> & { clear_expires_at?: boolean };
+
+/** Result of POST /security/ignores/{id}/apply. With dry_run nothing is dismissed. */
+export interface IgnoreApplyResult {
+  matched_count: number;
+  dismissed_count: number;
+  incident_ids: string[];
+}
+
 export interface EnforcerStatus {
   name: string;
   healthy: boolean;
@@ -522,6 +573,8 @@ export interface SecurityOverview {
   enforcers_healthy: number;
   breaker_tripped: string[];
   allowlist_count: number;
+  /** Number of ignore (suppression) rules; absent on servers without them. */
+  ignore_rules_count?: number;
   auto_unblock?: boolean;
   auto_block_min_severity?: AutoBlockSeverity;
   enforcers?: EnforcerSummary[];

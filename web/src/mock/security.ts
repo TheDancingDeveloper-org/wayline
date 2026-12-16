@@ -6,7 +6,9 @@ import type {
   AllowlistEntry,
   BlockRequest,
   EnforcerStatus,
+  CreateIgnoreRuleRequest,
   ExternalSecurityRule,
+  SecurityIgnoreRule,
   SecurityDecision,
   SecurityIncident,
   SecurityOverview,
@@ -32,6 +34,7 @@ interface State {
   incidents: SecurityIncident[];
   decisions: SecurityDecision[];
   allowlist: AllowlistEntry[];
+  ignores: SecurityIgnoreRule[];
   enforcers: EnforcerStatus[];
   policy: SecurityPolicy;
   seq: number;
@@ -58,6 +61,21 @@ const externalRules: ExternalSecurityRule[] = [
   ext("acme/remote-login", "acme/login-bf", "Detect login brute force"),
 ];
 
+const seedIgnores = (): SecurityIgnoreRule[] => [
+  {
+    id: "ig-1", name: "Lab scanner", reason: "Weekly vulnerability scan from the lab", enabled: true, source: "operator",
+    rule_id: "multi-domain-scan", target_cidrs: ["198.51.100.0/28"], host_prefixes: [], dest_cidrs: [], dest_ports: [], domains: [], path_prefixes: [],
+    match_count: 12, last_matched_at: new Date(Date.now() - 3 * 3600_000).toISOString(),
+    created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: "ig-2", name: "Built-in health probe", reason: "Set in configuration", enabled: false, source: "config",
+    incident_source: "wayline-detector", target_cidrs: [], host_prefixes: ["probe/"], dest_cidrs: ["192.0.2.10/32"], dest_ports: [8080], domains: [], path_prefixes: ["/healthz"],
+    expires_at: new Date(Date.now() + 2 * 86400_000).toISOString(), match_count: 0,
+    created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
 const fresh = (): State => ({
   policy: { auto_block_min_severity: "medium", auto_unblock: false },
   rules: structuredClone(securityRules),
@@ -65,6 +83,7 @@ const fresh = (): State => ({
   incidents: structuredClone(securityIncidents),
   decisions: structuredClone(securityDecisions),
   allowlist: structuredClone(securityAllowlist),
+  ignores: seedIgnores(),
   enforcers: structuredClone(securityEnforcers),
   seq: 100,
 });
@@ -72,8 +91,10 @@ const fresh = (): State => ({
 let state = fresh();
 
 /** Tests: back to the fixtures. `enforcers` overrides the registered set. */
-export function resetSecurityMock(o: { enforcers?: EnforcerStatus[]; externalRules?: ExternalSecurityRule[] } = {}): void {
+export function resetSecurityMock(o: { enforcers?: EnforcerStatus[]; externalRules?: ExternalSecurityRule[]; incidents?: SecurityIncident[]; ignores?: SecurityIgnoreRule[] } = {}): void {
   state = fresh();
+  if (o.incidents) state.incidents = structuredClone(o.incidents);
+  if (o.ignores) state.ignores = structuredClone(o.ignores);
   if (o.externalRules) state.externalRules = structuredClone(o.externalRules);
   if (o.enforcers) state.enforcers = structuredClone(o.enforcers);
 }
@@ -165,6 +186,7 @@ function overview(): SecurityOverview {
     enforcers: state.enforcers.map((e) => ({ name: e.name, mode: e.mode, healthy: e.healthy, description: e.description, active_count: e.active_count })),
     breaker_tripped: [],
     allowlist_count: state.allowlist.length,
+    ignore_rules_count: state.ignores.length,
     auto_unblock: state.policy.auto_unblock,
     auto_block_min_severity: state.policy.auto_block_min_severity,
   };
@@ -219,6 +241,103 @@ function addAllowlist(cidr: string, comment: string): MockResult {
     }
   }
   return ok(e, 201);
+}
+
+const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+const portList = (v: unknown): number[] => (Array.isArray(v) ? v.filter((x): x is number => typeof x === "number") : []);
+
+/** `ip:port[/proto]` the way an incident reports a destination in its sample paths. */
+function destOf(path: string): { ip: string; port?: number } | undefined {
+  const m = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?(?:\/\w+)?$/.exec(path.trim());
+  return m ? { ip: m[1]!, port: m[2] ? Number(m[2]) : undefined } : undefined;
+}
+
+/** Whether an enabled, unexpired rule matches an incident: every matcher it sets must hold. */
+function ignoreMatches(r: SecurityIgnoreRule, inc: SecurityIncident): boolean {
+  if (r.expires_at && Date.parse(r.expires_at) <= Date.now()) return false;
+  if (r.rule_id && r.rule_id !== inc.rule_id) return false;
+  if (r.incident_source && r.incident_source !== inc.source) return false;
+  const t = parseTarget(inc.target);
+  if (r.target_cidrs.length && !r.target_cidrs.some((c) => { const p = parseTarget(c); return !!p && !!t && p.lo <= t.lo && t.hi <= p.hi; })) return false;
+  if (r.host_prefixes.length && !r.host_prefixes.some((p) => (inc.hosts ?? []).some((h) => h.startsWith(p)))) return false;
+  if (r.domains.length && !r.domains.some((d) => inc.domains.includes(d))) return false;
+  if (r.path_prefixes.length && !r.path_prefixes.some((p) => inc.sample_paths.some((s) => s.startsWith(p)))) return false;
+  if (r.dest_cidrs.length || r.dest_ports.length) {
+    const ok = inc.sample_paths.map(destOf).some((d) => {
+      if (!d) return false;
+      const ip = v4(d.ip);
+      const cidrOk = !r.dest_cidrs.length || r.dest_cidrs.some((c) => { const p = parseTarget(c); return !!p && ip !== undefined && p.lo <= ip && ip <= p.hi; });
+      const portOk = !r.dest_ports.length || (d.port !== undefined && r.dest_ports.includes(d.port));
+      return cidrOk && portOk;
+    });
+    if (!ok) return false;
+  }
+  return true;
+}
+
+/** Dismisses (or, in a dry run, only counts) the open incidents a rule matches. */
+function applyIgnore(r: SecurityIgnoreRule, dryRun: boolean): { matched_count: number; dismissed_count: number; incident_ids: string[] } {
+  const hit = state.incidents.filter((i) => i.status === "open" && ignoreMatches(r, i));
+  if (!dryRun && hit.length) {
+    for (const i of hit) i.status = "dismissed";
+    r.match_count += hit.length;
+    r.last_matched_at = nowIso();
+  }
+  return { matched_count: hit.length, dismissed_count: dryRun ? 0 : hit.length, incident_ids: hit.map((i) => i.id) };
+}
+
+function validateIgnore(b: Record<string, unknown>, partial: boolean): string | undefined {
+  if (!partial || b.name !== undefined) if (typeof b.name !== "string" || !b.name.trim()) return "name is required";
+  for (const c of [...strList(b.target_cidrs), ...strList(b.dest_cidrs)]) if (!parseTarget(c)) return `${c} is not a valid IP or CIDR`;
+  for (const p of portList(b.dest_ports)) if (!Number.isInteger(p) || p < 1 || p > 65535) return `${p} is not a valid port`;
+  if (typeof b.expires_at === "string" && b.expires_at && Number.isNaN(Date.parse(b.expires_at))) return "expires_at is not a valid time";
+  return undefined;
+}
+
+const hasMatcher = (r: Pick<SecurityIgnoreRule, "rule_id" | "incident_source" | "target_cidrs" | "host_prefixes" | "dest_cidrs" | "dest_ports" | "domains" | "path_prefixes">) =>
+  !!(r.rule_id || r.incident_source || r.target_cidrs.length || r.host_prefixes.length || r.dest_cidrs.length || r.dest_ports.length || r.domains.length || r.path_prefixes.length);
+
+function createIgnore(b: CreateIgnoreRuleRequest): MockResult {
+  const bad = validateIgnore(b as unknown as Record<string, unknown>, false);
+  if (bad) return err(400, bad);
+  const now = nowIso();
+  const r: SecurityIgnoreRule = {
+    id: nextId("ig"), name: b.name.trim(), reason: (b.reason ?? "").trim(), enabled: b.enabled ?? true, source: "operator",
+    rule_id: b.rule_id || undefined, incident_source: b.incident_source || undefined,
+    target_cidrs: strList(b.target_cidrs).map((c) => parseTarget(c)!.target), host_prefixes: strList(b.host_prefixes),
+    dest_cidrs: strList(b.dest_cidrs).map((c) => parseTarget(c)!.target), dest_ports: portList(b.dest_ports),
+    domains: strList(b.domains), path_prefixes: strList(b.path_prefixes), expires_at: b.expires_at || undefined,
+    match_count: 0, created_at: now, updated_at: now,
+  };
+  if (!hasMatcher(r)) return err(400, "an ignore rule needs at least one matcher");
+  state.ignores.unshift(r);
+  const dismissed = b.apply_existing && r.enabled ? applyIgnore(r, false).dismissed_count : 0;
+  return ok({ ignore: r, dismissed_count: dismissed }, 201);
+}
+
+function patchIgnore(r: SecurityIgnoreRule, b: Record<string, unknown>): MockResult {
+  if (r.source === "config" && Object.keys(b).some((k) => k !== "enabled")) return err(409, "built-in rules can only be switched on or off");
+  const bad = validateIgnore(b, true);
+  if (bad) return err(400, bad);
+  const next: SecurityIgnoreRule = { ...r };
+  if (typeof b.name === "string") next.name = b.name.trim();
+  if (typeof b.reason === "string") next.reason = b.reason.trim();
+  if (typeof b.enabled === "boolean") next.enabled = b.enabled;
+  if (typeof b.rule_id === "string") next.rule_id = b.rule_id || undefined;
+  if (typeof b.incident_source === "string") next.incident_source = b.incident_source || undefined;
+  if (b.target_cidrs !== undefined) next.target_cidrs = strList(b.target_cidrs).map((c) => parseTarget(c)!.target);
+  if (b.host_prefixes !== undefined) next.host_prefixes = strList(b.host_prefixes);
+  if (b.dest_cidrs !== undefined) next.dest_cidrs = strList(b.dest_cidrs).map((c) => parseTarget(c)!.target);
+  if (b.dest_ports !== undefined) next.dest_ports = portList(b.dest_ports);
+  if (b.domains !== undefined) next.domains = strList(b.domains);
+  if (b.path_prefixes !== undefined) next.path_prefixes = strList(b.path_prefixes);
+  if (typeof b.expires_at === "string" && b.expires_at) next.expires_at = b.expires_at;
+  if (b.clear_expires_at === true) next.expires_at = undefined;
+  if (!hasMatcher(next)) return err(400, "an ignore rule needs at least one matcher");
+  next.updated_at = nowIso();
+  Object.assign(r, next);
+  if (b.clear_expires_at === true) delete r.expires_at;
+  return ok(r);
 }
 
 /** Routes one security request. `path` is relative to /api/v1 (`security/...`). */
@@ -301,6 +420,26 @@ export function mockSecurity(method: string, path: string, q: Record<string, unk
       if (state.allowlist[i]!.source === "config") return err(409, "built-in entries cannot be removed");
       state.allowlist.splice(i, 1);
       return ok({ deleted: true });
+    }
+    case "GET ignores":
+      return ok({ ignores: state.ignores });
+    case "POST ignores":
+      return createIgnore(b as unknown as CreateIgnoreRuleRequest);
+    case "PATCH ignores/:id": {
+      const r = state.ignores.find((x) => x.id === id);
+      return r ? patchIgnore(r, b) : err(404, "not found");
+    }
+    case "DELETE ignores/:id": {
+      const i = state.ignores.findIndex((x) => x.id === id);
+      if (i < 0) return err(404, "not found");
+      if (state.ignores[i]!.source === "config") return err(409, "built-in rules cannot be removed");
+      state.ignores.splice(i, 1);
+      return ok({ deleted: true });
+    }
+    case "POST ignores/:id/apply": {
+      const r = state.ignores.find((x) => x.id === id);
+      if (!r) return err(404, "not found");
+      return ok(applyIgnore(r, q.dry_run === true || q.dry_run === "true"));
     }
     case "GET enforcers":
       return ok({ enforcers: state.enforcers });
