@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, NAV } from "../App";
 import { api, ApiError } from "../api";
 import { safeHttpUrl } from "../components/EntityAnnotations";
+import { asCidr, buildIgnoreRequest, ignoreDraftFromIncident, parseDest } from "../components/IgnoresPanel";
+import type { SecurityIncident } from "../types";
 import { decisionFor, targetCovers, ttlLeft } from "../components/Threat";
 import { resetSecurityMock } from "../mock/security";
 import { bySeverityThenRecent } from "../components/Impact";
@@ -788,5 +790,225 @@ describe("external rules panel", () => {
     expect(within(region).getAllByTestId("external-rule")).toHaveLength(3);
     await userEvent.click(within(region).getByRole("button", { name: "Collapse all" }));
     expect(within(region).queryAllByTestId("external-rule")).toHaveLength(0);
+  });
+});
+
+describe("ignores", () => {
+  const arcIncident: SecurityIncident = {
+    id: "inc-arc", rule_id: "internal-scan", category: "scanner", severity: "medium", source: "wayline-detector", target: "10.42.0.15",
+    status: "open", summary: "10.42.0.15 probed the API server", domains: [], hosts: ["arc-systems/runner-abc", "arc-systems/runner-def"],
+    sample_paths: ["192.168.1.160:6443/tcp", "/readyz"], hit_count: 30, first_seen: "2026-01-01T00:00:00Z", last_seen: "2026-01-01T00:01:00Z",
+  };
+  const openIgnores = async () => {
+    at(<Security />);
+    await tab("Ignores");
+    return screen.findByRole("table", { name: "Ignore rules" });
+  };
+  const field = (name: string) => screen.getByLabelText(name) as HTMLInputElement;
+
+  it("lists ignore rules with scope, matcher chips, match counts, expiry and the allowlist distinction", async () => {
+    await openIgnores();
+    expect(screen.getByTestId("ignores-help")).toHaveTextContent("suppress noisy incidents");
+    expect(screen.getByTestId("ignores-help")).toHaveTextContent("never blockable");
+    const lab = rowFor("ignore-row", "Lab scanner");
+    expect(lab).toHaveTextContent("multi-domain-scan");
+    expect(within(lab).getByRole("group", { name: "Matchers for Lab scanner" })).toHaveTextContent("198.51.100.0/28");
+    expect(within(lab).getByTestId("ignore-match-count")).toHaveTextContent("12 matches");
+    expect(within(lab).getByText(/ago/)).toBeInTheDocument();
+    expect(within(lab).getByText("never")).toBeInTheDocument();
+    const built = rowFor("ignore-row", "Built-in health probe");
+    expect(built).toHaveTextContent("config");
+    expect(within(within(built).getByRole("group", { name: "Matchers for Built-in health probe" })).getAllByTestId("ignore-chip").map((c) => c.textContent)).toEqual(["host probe/", "dst 192.0.2.10/32", "port 8080", "path /healthz"]);
+    expect(built).toHaveTextContent("source wayline-detector");
+    expect(within(built).getByTestId("ignore-expiry")).toHaveTextContent(/expires · \dd/);
+    expect(within(built).getByTestId("ignore-match-count")).toHaveTextContent("0 matches");
+    expect(within(built).getByText("never matched")).toBeInTheDocument();
+    // Config rules can be toggled but not edited or removed.
+    expect(within(built).queryByRole("button", { name: /^Edit/ })).toBeNull();
+    expect(within(built).queryByRole("button", { name: /^Delete/ })).toBeNull();
+    expect(within(lab).getByRole("button", { name: "Edit Lab scanner" })).toBeInTheDocument();
+  });
+
+  it("opens from ?tab=ignores and counts rules in the KPI row", async () => {
+    at(<Security />, "/security?tab=ignores");
+    expect(await screen.findByRole("table", { name: "Ignore rules" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Ignores" })).toHaveAttribute("aria-selected", "true");
+    const card = screen.getByText("Ignore rules", { selector: "*:not(strong)" });
+    expect(card.closest("div")?.parentElement).toHaveTextContent("2");
+    await tab("Allowlist");
+    expect(screen.getByText(/use an ignore rule on the Ignores tab/)).toBeInTheDocument();
+  });
+
+  it("toggles a rule at once, before the server answers, and keeps it afterwards", async () => {
+    let release!: () => void;
+    const real = api.security.updateIgnore;
+    vi.spyOn(api.security, "updateIgnore").mockImplementation(async (id, patch) => {
+      await new Promise<void>((r) => (release = r));
+      return real(id, patch);
+    });
+    await openIgnores();
+    const sw = within(rowFor("ignore-row", "Lab scanner")).getByLabelText("Enable ignore Lab scanner");
+    expect(sw).toBeChecked();
+    await userEvent.click(sw);
+    expect(within(rowFor("ignore-row", "Lab scanner")).getByLabelText("Enable ignore Lab scanner")).not.toBeChecked();
+    release();
+    await waitFor(async () => expect((await api.security.ignores()).ignores.find((r) => r.id === "ig-1")?.enabled).toBe(false));
+    expect(within(rowFor("ignore-row", "Lab scanner")).getByLabelText("Enable ignore Lab scanner")).not.toBeChecked();
+  });
+
+  it("puts the toggle back when the server refuses it", async () => {
+    vi.spyOn(api.security, "updateIgnore").mockRejectedValue(new ApiError(500, "boom"));
+    await openIgnores();
+    await userEvent.click(within(rowFor("ignore-row", "Lab scanner")).getByLabelText("Enable ignore Lab scanner"));
+    await waitFor(() => expect(within(rowFor("ignore-row", "Lab scanner")).getByLabelText("Enable ignore Lab scanner")).toBeChecked());
+  });
+
+  it("validates the form, then creates a rule that shows up and bumps the count", async () => {
+    await openIgnores();
+    await userEvent.click(screen.getByRole("button", { name: "New ignore rule" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create ignore rule" }));
+    expect(screen.getByTestId("ignore-form-errors")).toHaveTextContent("Give the rule a name.");
+    expect(screen.getByTestId("ignore-form-errors")).toHaveTextContent("at least one matcher");
+    await userEvent.type(field("Ignore rule name"), "CI runners");
+    await userEvent.type(field("Ignore target CIDRs"), "nonsense");
+    await userEvent.type(field("Ignore destination ports"), "70000");
+    await userEvent.click(screen.getByRole("button", { name: "Create ignore rule" }));
+    expect(screen.getByTestId("ignore-form-errors")).toHaveTextContent("nonsense is not a valid IP or CIDR");
+    expect(screen.getByTestId("ignore-form-errors")).toHaveTextContent("70000 is not a valid port");
+    await userEvent.clear(field("Ignore target CIDRs"));
+    await userEvent.clear(field("Ignore destination ports"));
+    await userEvent.type(field("Ignore host prefixes"), "ci/");
+    await userEvent.click(screen.getByRole("button", { name: "Create ignore rule" }));
+    await waitFor(() => expect(rowFor("ignore-row", "CI runners")).toHaveTextContent("ci/"));
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Ignore rule form" })).toBeNull());
+    expect(screen.getByText("Ignore rules", { selector: "*:not(strong)" }).closest("div")?.parentElement).toHaveTextContent("3");
+  });
+
+  it("edits a rule and clears its expiry", async () => {
+    const spy = vi.spyOn(api.security, "updateIgnore");
+    resetSecurityMock({ ignores: [{ ...(await api.security.ignores()).ignores[0]!, expires_at: new Date(Date.now() + 86400_000).toISOString() }] });
+    await openIgnores();
+    await userEvent.click(screen.getByRole("button", { name: "Edit Lab scanner" }));
+    await userEvent.clear(field("Ignore rule name"));
+    await userEvent.type(field("Ignore rule name"), "Lab scanner v2");
+    await userEvent.clear(field("Ignore expires at"));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(rowFor("ignore-row", "Lab scanner v2")).toBeDefined());
+    expect(spy).toHaveBeenCalledWith("ig-1", expect.objectContaining({ name: "Lab scanner v2", clear_expires_at: true }));
+    expect(within(rowFor("ignore-row", "Lab scanner v2")).getByText("never")).toBeInTheDocument();
+  });
+
+  it("deletes a rule at once", async () => {
+    await openIgnores();
+    await userEvent.click(screen.getByRole("button", { name: "Delete Lab scanner" }));
+    await waitFor(() => expect(screen.queryAllByTestId("ignore-row").some((r) => r.textContent?.includes("Lab scanner"))).toBe(false));
+    expect((await api.security.ignores()).ignores.map((r) => r.id)).toEqual(["ig-2"]);
+  });
+
+  it("tests a rule with a dry run before applying it to open incidents", async () => {
+    const spy = vi.spyOn(api.security, "applyIgnore");
+    resetSecurityMock({ ignores: [{ ...(await api.security.ignores()).ignores[0]!, rule_id: "auth-burst", target_cidrs: ["203.0.113.0/24"] }] });
+    await openIgnores();
+    await userEvent.click(screen.getByRole("button", { name: "Test Lab scanner against open incidents" }));
+    const preview = await screen.findByTestId("ignore-preview");
+    expect(preview).toHaveTextContent("would dismiss 1 open incident");
+    expect(spy).toHaveBeenLastCalledWith("ig-1", true);
+    // The dry run changed nothing.
+    expect((await api.security.incidents()).incidents.find((i) => i.id === "inc-2")?.status).toBe("open");
+    await userEvent.click(within(preview).getByRole("button", { name: "Apply Lab scanner to 1 open incidents" }));
+    await waitFor(() => expect(screen.queryByTestId("ignore-preview")).toBeNull());
+    expect(spy).toHaveBeenLastCalledWith("ig-1", false);
+    expect((await api.security.incidents()).incidents.find((i) => i.id === "inc-2")?.status).toBe("dismissed");
+    await waitFor(() => expect(within(rowFor("ignore-row", "Lab scanner")).getByTestId("ignore-match-count")).toHaveTextContent("13 matches"));
+  });
+
+  it("says so when a dry run matches nothing", async () => {
+    await openIgnores();
+    await userEvent.click(screen.getByRole("button", { name: "Test Lab scanner against open incidents" }));
+    expect(await screen.findByTestId("ignore-preview")).toHaveTextContent("matches no open incidents");
+    expect(screen.queryByRole("button", { name: /^Apply Lab scanner/ })).toBeNull();
+  });
+
+  it("offers Ignore… on incident rows and in the drawer", async () => {
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "198.51.100.23"));
+    expect(within(row).getByRole("button", { name: "Ignore 198.51.100.23" })).toHaveTextContent("Ignore…");
+    await userEvent.click(within(row).getByRole("button", { name: "Inspect incident 198.51.100.23" }));
+    const drawer = await screen.findByTestId("incident-drawer");
+    await userEvent.click(within(drawer).getByRole("button", { name: "Ignore 198.51.100.23" }));
+    expect(await screen.findByRole("form", { name: "Ignore rule form" })).toBeInTheDocument();
+    expect(field("Ignore detection rule").value).toBe("multi-domain-scan");
+  });
+
+  it("pre-fills the form from an incident and dismisses it at once on save", async () => {
+    resetSecurityMock({ incidents: [arcIncident] });
+    const spy = vi.spyOn(api.security, "createIgnore");
+    at(<Security />);
+    const row = await waitFor(() => rowFor("incident-row", "10.42.0.15"));
+    await userEvent.click(within(row).getByRole("button", { name: "Ignore 10.42.0.15" }));
+    expect(field("Ignore rule name").value).toContain("internal-scan");
+    expect(field("Ignore detection rule").value).toBe("internal-scan");
+    expect(field("Ignore incident source").value).toBe("wayline-detector");
+    expect(field("Ignore host prefixes").value).toBe("arc-systems/");
+    expect(field("Ignore destination CIDRs").value).toBe("192.168.1.160/32");
+    expect(field("Ignore destination ports").value).toBe("6443");
+    // A host scope narrows the rule, so the source address is not added.
+    expect(field("Ignore target CIDRs").value).toBe("");
+    expect(field("Apply to open incidents now")).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Create ignore rule" }));
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rule_id: "internal-scan", incident_source: "wayline-detector", host_prefixes: ["arc-systems/"], dest_cidrs: ["192.168.1.160/32"],
+          dest_ports: [6443], target_cidrs: [], apply_existing: true,
+        }),
+      ),
+    );
+    // The incident leaves the open list and the KPI drops without a page reload.
+    await waitFor(() => expect(screen.queryAllByTestId("incident-row").some((r) => r.textContent?.includes("10.42.0.15"))).toBe(false));
+    expect((await api.security.incidents()).incidents[0]!.status).toBe("dismissed");
+    await tab("Ignores");
+    expect(await screen.findByRole("table", { name: "Ignore rules" })).toHaveTextContent("internal-scan");
+  });
+
+  it("defaults the source address when an incident names no scoped host", () => {
+    const d = ignoreDraftFromIncident({ ...arcIncident, hosts: ["edge-01"], sample_paths: ["/login"] });
+    expect(d.host_prefixes).toEqual([]);
+    expect(d.target_cidrs).toEqual(["10.42.0.15/32"]);
+    expect(d.dest_cidrs).toEqual([]);
+    expect(d.dest_ports).toEqual([]);
+    expect(d.apply_existing).toBe(true);
+    expect(d.incidentId).toBe("inc-arc");
+  });
+
+  it("parses destinations and namespaces from an incident", () => {
+    expect(parseDest("192.168.1.160:6443/tcp")).toEqual({ cidr: "192.168.1.160/32", port: 6443 });
+    expect(parseDest("10.0.0.1")).toEqual({ cidr: "10.0.0.1/32", port: undefined });
+    expect(parseDest("/wp-login.php")).toBeUndefined();
+    expect(parseDest("999.1.1.1:80/tcp")).toBeUndefined();
+    expect(asCidr("2001:db8::1")).toBe("2001:db8::1/128");
+    const d = ignoreDraftFromIncident(arcIncident);
+    expect(d.host_prefixes).toEqual(["arc-systems/"]);
+    expect(d.dest_cidrs).toEqual(["192.168.1.160/32"]);
+    expect(d.dest_ports).toEqual([6443]);
+    const { req } = buildIgnoreRequest({
+      name: "x", reason: "", enabled: true, rule_id: "", incident_source: "", target_cidrs: "10.1.1.1", host_prefixes: "", dest_cidrs: "",
+      dest_ports: "80 443", domains: "", path_prefixes: "", expires_at: "", apply_existing: false,
+    });
+    expect(req).toMatchObject({ target_cidrs: ["10.1.1.1/32"], dest_ports: [80, 443] });
+  });
+
+  it("exposes the ignore endpoints through the api mock", async () => {
+    const { ignore, dismissed_count } = await api.security.createIgnore({ name: "by rule", rule_id: "auth-burst", apply_existing: true });
+    expect(dismissed_count).toBe(1);
+    expect(ignore.source).toBe("operator");
+    expect((await api.security.applyIgnore(ignore.id, true)).matched_count).toBe(0);
+    await expect(api.security.createIgnore({ name: "" })).rejects.toBeInstanceOf(ApiError);
+    await expect(api.security.createIgnore({ name: "empty" })).rejects.toThrow(/matcher/);
+    expect(await api.security.updateIgnore(ignore.id, { enabled: false })).toMatchObject({ enabled: false });
+    await expect(api.security.deleteIgnore("ig-2")).rejects.toBeInstanceOf(ApiError);
+    expect(await api.security.deleteIgnore(ignore.id)).toEqual({ deleted: true });
+    expect((await api.security.ignores()).ignores.map((r) => r.id)).not.toContain(ignore.id);
+    expect((await api.security.overview()).ignore_rules_count).toBe(2);
   });
 });
