@@ -166,3 +166,45 @@ func TestTopTalkerTargetsAndPorts(t *testing.T) {
 		}
 	}
 }
+
+// A 24h overview reads the 1h rollups: totals match the 1m view of the same
+// events (given hour-aligned data) and the Domains count stays exact.
+func TestOverview24hUsesHourRollups(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	at := base.Add(-3 * time.Hour)
+	if err := s.WriteFlows(ctx, []plugin.FlowEvent{
+		{Time: at, Observer: "fw", SrcIP: "203.0.113.9", DstIP: "10.0.0.5", DstPort: 443, Protocol: "tcp", Bytes: 1000, Packets: 10},
+		{Time: at.Add(7 * time.Minute), Observer: "fw", SrcIP: "10.0.0.5", DstIP: "198.51.100.7", DstPort: 443, Protocol: "tcp", Bytes: 300, Packets: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteHTTP(ctx, []plugin.HttpEvent{
+		{Time: at, Observer: "edge", Host: "a.example", Method: "GET", Path: "/", Status: 200, DurationMS: 10},
+		{Time: at, Observer: "edge", Host: "b.example", Method: "GET", Path: "/", Status: 502, DurationMS: 10},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := plugin.TimeRange{From: base.Add(-24 * time.Hour), To: base}
+	if res, _, _ := overviewBuckets(r); res != "1h" {
+		t.Fatalf("24h overview uses %s rollups", res)
+	}
+	if res, _, _ := overviewBuckets(plugin.TimeRange{From: base.Add(-6 * time.Hour), To: base}); res != "1m" {
+		t.Fatalf("6h overview uses %s rollups", res)
+	}
+	start := time.Now()
+	o, err := s.Overview(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Fatalf("overview took %v", d)
+	}
+	if o.FlowCount != 2 || o.FlowBytes != 1300 || o.HTTPRequests != 2 || o.HTTPErrors != 1 || o.Domains != 2 {
+		t.Fatalf("overview = %+v", o)
+	}
+	doms, _ := s.Domains(ctx, r)
+	if int64(len(doms)) != o.Domains {
+		t.Fatalf("domains %d vs overview %d", len(doms), o.Domains)
+	}
+}

@@ -296,6 +296,32 @@ func (s *Service) activeDecision(ctx context.Context, target, action string) (pl
 	return plugin.SecurityDecision{}, false, nil
 }
 
+// closeSiblingIncidents moves every other open incident on inc's target to
+// status, linked to decision d, so duplicates raised before the decision, or by
+// sibling rules, do not linger once the target is blocked.
+func (s *Service) closeSiblingIncidents(ctx context.Context, inc plugin.SecurityIncident, d plugin.SecurityDecision, status string) error {
+	canon, _, err := plugin.ParseTarget(inc.Target)
+	if err != nil {
+		return nil
+	}
+	open, err := s.store.ListIncidents(ctx, plugin.IncidentQuery{Status: plugin.IncidentOpen, Limit: 10000})
+	if err != nil {
+		return err
+	}
+	for _, o := range open {
+		if o.ID == inc.ID {
+			continue
+		}
+		if c, _, err := plugin.ParseTarget(o.Target); err != nil || c != canon {
+			continue
+		}
+		if err := s.store.UpdateIncidentStatus(ctx, o.ID, status, d.ID, "closed by active decision on target"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // createDecision stores a decision and hands it to the enforcers. The caller
 // has already run the safety gate. A decision no enforcer really enforces is
 // marked Simulated: it is a record, not a block.
@@ -474,6 +500,9 @@ func (s *Service) IncidentAction(ctx context.Context, id, action string) (plugin
 		dec = &d
 		err = s.store.UpdateIncidentStatus(ctx, id, plugin.IncidentApproved, d.ID, "")
 		if err != nil {
+			return inc, nil, err
+		}
+		if err := s.closeSiblingIncidents(ctx, inc, d, plugin.IncidentApproved); err != nil {
 			return inc, nil, err
 		}
 	case ActionDismiss:
