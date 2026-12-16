@@ -20,6 +20,7 @@ import (
 	"github.com/TheDancingDeveloper-org/wayline/internal/api"
 	"github.com/TheDancingDeveloper-org/wayline/internal/config"
 	"github.com/TheDancingDeveloper-org/wayline/internal/enrich"
+	"github.com/TheDancingDeveloper-org/wayline/internal/logbuf"
 	"github.com/TheDancingDeveloper-org/wayline/internal/security"
 	"github.com/TheDancingDeveloper-org/wayline/internal/store/sqlite"
 	"github.com/TheDancingDeveloper-org/wayline/internal/web"
@@ -35,8 +36,13 @@ const usage = `usage:
 
 var errBadToken = errors.New("usage: wayline-server token create|ensure -kind agent|plugin -name NAME [-out PATH] | token revoke -id ID")
 
+// serverLogs is the live log buffer served at /api/v1/logs. It is set by main
+// and nil when serve runs without it (tests), which disables the endpoints.
+var serverLogs *logbuf.Buffer
+
 func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	serverLogs = logbuf.NewBuffer(2000)
+	log := slog.New(logbuf.TeeHandler(slog.NewJSONHandler(os.Stderr, nil), serverLogs))
 	if err := run(os.Args[1:], os.Stdout, log); err != nil {
 		log.Error("wayline-server failed", "err", err)
 		os.Exit(1)
@@ -133,7 +139,7 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              cfg.Server.Listen,
-		Handler:           api.New(api.Options{Config: cfg, Store: store, Logger: log, UI: web.Handler(nil), Security: secSvc, PTR: ptr}).Handler(),
+		Handler:           api.New(api.Options{Config: cfg, Store: store, Logger: log, UI: web.Handler(nil), Security: secSvc, PTR: ptr, Logs: serverLogs}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,
