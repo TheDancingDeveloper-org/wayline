@@ -48,6 +48,16 @@ describe("server logs", () => {
     expect(screen.getAllByText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/).length).toBeGreaterThan(0);
   });
 
+  it("renders the entries key returned by api.logs()", async () => {
+    const spy = vi.spyOn(api, "logs").mockResolvedValue({
+      entries: [{ seq: 99, time: new Date().toISOString(), level: "warn", msg: "from entries key" }],
+    });
+    at(<Logs />);
+    expect(await screen.findByText("from entries key")).toBeInTheDocument();
+    expect(spy).toHaveBeenCalled();
+    expect(Object.keys(await api.logs())).toEqual(["entries"]);
+  });
+
   it("hides ingest chatter by default and shows it when toggled off", async () => {
     at(<Logs />);
     await ready();

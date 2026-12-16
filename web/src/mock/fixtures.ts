@@ -348,7 +348,7 @@ export async function mockFetch<T>(path: string, q: Query): Promise<T> {
           (!needle || `${e.msg} ${JSON.stringify(e.attrs ?? {})}`.toLowerCase().includes(needle)) &&
           !(noIngest && ingest(e)),
       );
-      body = { logs: typeof q.limit === "number" ? out.slice(-q.limit) : out };
+      body = { entries: typeof q.limit === "number" ? out.slice(-q.limit) : out };
       break;
     }
     case "hosts":
