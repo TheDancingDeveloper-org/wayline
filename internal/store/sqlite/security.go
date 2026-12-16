@@ -752,7 +752,8 @@ func (s *Store) SecurityCounts(ctx context.Context) (plugin.SecurityCounts, erro
 		(SELECT COUNT(*) FROM security_incidents WHERE status = 'open'),
 		(SELECT COUNT(*) FROM security_incidents i JOIN security_rules r ON r.id = i.rule_id
 			WHERE i.status = 'open' AND r.mode = 'approve'),
-		(SELECT COUNT(*) FROM security_allowlist)`, ns(s.now())).
-		Scan(&c.ActiveDecisions, &c.OpenIncidents, &c.PendingApprovals, &c.Allowlist)
+		(SELECT COUNT(*) FROM security_allowlist),
+		(SELECT COUNT(*) FROM security_ignore_rules)`, ns(s.now())).
+		Scan(&c.ActiveDecisions, &c.OpenIncidents, &c.PendingApprovals, &c.Allowlist, &c.IgnoreRules)
 	return c, err
 }

@@ -35,6 +35,12 @@ func (s *Server) routeSecurity(mux *http.ServeMux, op func(http.Handler) http.Ha
 	mux.Handle("GET /api/v1/security/allowlist", op(http.HandlerFunc(s.secAllowlist)))
 	mux.Handle("POST /api/v1/security/allowlist", op(http.HandlerFunc(s.secAddAllowlist)))
 	mux.Handle("DELETE /api/v1/security/allowlist/{id}", op(http.HandlerFunc(s.secDeleteAllowlist)))
+	mux.Handle("GET /api/v1/security/ignores", op(http.HandlerFunc(s.secIgnores)))
+	mux.Handle("POST /api/v1/security/ignores", op(http.HandlerFunc(s.secAddIgnore)))
+	mux.Handle("GET /api/v1/security/ignores/{id}", op(http.HandlerFunc(s.secGetIgnore)))
+	mux.Handle("PATCH /api/v1/security/ignores/{id}", op(http.HandlerFunc(s.secPatchIgnore)))
+	mux.Handle("DELETE /api/v1/security/ignores/{id}", op(http.HandlerFunc(s.secDeleteIgnore)))
+	mux.Handle("POST /api/v1/security/ignores/{id}/apply", op(http.HandlerFunc(s.secApplyIgnore)))
 	mux.Handle("GET /api/v1/security/enforcers", op(http.HandlerFunc(s.secEnforcers)))
 	mux.Handle("POST /api/v1/plugins/rules", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.pluginRules)))
 	mux.Handle("POST /api/v1/ingest/decisions", s.requireScoped(plugin.TokenPlugin)(http.HandlerFunc(s.ingestDecisions)))
@@ -496,19 +502,138 @@ func (s *Server) ingestIncidents(w http.ResponseWriter, r *http.Request) {
 			inc.HitCount = 1
 		}
 	}
-	created := 0
-	for _, inc := range body.Incidents {
-		_, isNew, err := s.secStore.UpsertIncident(r.Context(), inc, incidentCooldown)
-		if err != nil {
-			s.secFail(w, r, err)
-			return
-		}
-		if isNew {
-			created++
-		}
+	accepted, created, suppressed, err := s.sec.IngestIncidents(r.Context(), body.Incidents, incidentCooldown)
+	if err != nil {
+		s.secFail(w, r, err)
+		return
 	}
 	s.touch(r)
-	writeJSON(w, http.StatusAccepted, map[string]int{"accepted": len(body.Incidents), "created": created})
+	writeJSON(w, http.StatusAccepted, map[string]int{"accepted": accepted, "created": created, "suppressed": suppressed})
+}
+
+// secFailIgnore maps validation errors to 400 and the rest as secFail does.
+func (s *Server) secFailIgnore(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, model.ErrInvalid) {
+		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), model.ErrInvalid.Error()+": "))
+		return
+	}
+	s.secFail(w, r, err)
+}
+
+func (s *Server) secIgnores(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	rs, err := s.sec.ListIgnores(r.Context())
+	if err != nil {
+		s.secFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ignores": rs})
+}
+
+func (s *Server) secGetIgnore(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	rule, err := s.sec.GetIgnore(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.secFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rule)
+}
+
+func (s *Server) secAddIgnore(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	var body struct {
+		Name           string   `json:"name"`
+		Reason         string   `json:"reason"`
+		Enabled        *bool    `json:"enabled"`
+		RuleID         string   `json:"rule_id"`
+		IncidentSource string   `json:"incident_source"`
+		TargetCIDRs    []string `json:"target_cidrs"`
+		HostPrefixes   []string `json:"host_prefixes"`
+		DestCIDRs      []string `json:"dest_cidrs"`
+		DestPorts      []int    `json:"dest_ports"`
+		Domains        []string `json:"domains"`
+		PathPrefixes   []string `json:"path_prefixes"`
+		ExpiresAt      string   `json:"expires_at"`
+		ApplyExisting  bool     `json:"apply_existing"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	rule := plugin.SecurityIgnoreRule{Name: body.Name, Reason: body.Reason, Enabled: body.Enabled == nil || *body.Enabled,
+		RuleID: body.RuleID, IncidentSource: body.IncidentSource, TargetCIDRs: body.TargetCIDRs, HostPrefixes: body.HostPrefixes,
+		DestCIDRs: body.DestCIDRs, DestPorts: body.DestPorts, Domains: body.Domains, PathPrefixes: body.PathPrefixes}
+	if v := strings.TrimSpace(body.ExpiresAt); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "expires_at must be an RFC3339 time")
+			return
+		}
+		t = t.UTC()
+		rule.ExpiresAt = &t
+	}
+	out, dismissed, err := s.sec.CreateIgnore(r.Context(), rule, body.ApplyExisting)
+	if err != nil {
+		s.secFailIgnore(w, r, err)
+		return
+	}
+	s.audit(r, "ignore create", out.ID)
+	writeJSON(w, http.StatusCreated, map[string]any{"ignore": out, "dismissed_count": dismissed})
+}
+
+func (s *Server) secPatchIgnore(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	var p plugin.SecurityIgnorePatch
+	if !decode(w, r, &p) {
+		return
+	}
+	out, err := s.sec.PatchIgnore(r.Context(), r.PathValue("id"), p)
+	if err != nil {
+		s.secFailIgnore(w, r, err)
+		return
+	}
+	s.audit(r, "ignore update", out.ID)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) secDeleteIgnore(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.sec.DeleteIgnore(r.Context(), id); err != nil {
+		s.secFail(w, r, err)
+		return
+	}
+	s.audit(r, "ignore delete", id)
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) secApplyIgnore(w http.ResponseWriter, r *http.Request) {
+	if !s.secReady(w) {
+		return
+	}
+	id := r.PathValue("id")
+	dry := r.URL.Query().Get("dry_run") == "true"
+	res, err := s.sec.ApplyIgnoreRule(r.Context(), id, dry)
+	if err != nil {
+		s.secFail(w, r, err)
+		return
+	}
+	if dry {
+		s.audit(r, "ignore dry-run", id)
+	} else {
+		s.audit(r, "ignore apply", id)
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // audit logs an operator action: who, what and on which target.

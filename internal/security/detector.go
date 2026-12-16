@@ -506,6 +506,10 @@ func (s *Service) Detect(ctx context.Context) (int, error) {
 		}
 	}
 	names := s.hostNames(ctx)
+	ign, err := s.ignoreFilter(ctx)
+	if err != nil {
+		return 0, err
+	}
 	total := 0
 	for _, r := range rules {
 		if !r.Enabled || r.Threshold <= 0 || r.WindowSec <= 0 {
@@ -526,7 +530,7 @@ func (s *Service) Detect(ctx context.Context) (int, error) {
 			continue
 		}
 		for _, f := range fs {
-			if err := s.handleFinding(ctx, r, f); err != nil {
+			if err := s.handleFinding(ctx, r, f, ign); err != nil {
 				return total, err
 			}
 			total++
@@ -538,12 +542,17 @@ func (s *Service) Detect(ctx context.Context) (int, error) {
 // handleFinding records the incident and applies the rule's mode: observe
 // and approve stop at the incident; enforce runs the safety gate and the
 // circuit breaker before creating a decision.
-func (s *Service) handleFinding(ctx context.Context, r plugin.SecurityRule, f Finding) error {
-	inc, _, err := s.store.UpsertIncident(ctx, plugin.SecurityIncident{
+func (s *Service) handleFinding(ctx context.Context, r plugin.SecurityRule, f Finding, ign *ignoreFilter) error {
+	cand := plugin.SecurityIncident{
 		RuleID: r.ID, Category: r.Category, Severity: severityFor(r.ID, len(f.Domains), len(f.Hosts)), Source: plugin.SourceDetector,
 		Target: f.Target, Status: plugin.IncidentOpen, Summary: f.Summary, Domains: f.Domains, Hosts: f.Hosts, SamplePaths: f.Paths,
 		HitCount: f.Hits, FirstSeen: f.First, LastSeen: f.Last,
-	}, time.Duration(r.WindowSec)*time.Second)
+	}
+	cand, skip, err := ign.apply(ctx, cand)
+	if err != nil || skip {
+		return err
+	}
+	inc, _, err := s.store.UpsertIncident(ctx, cand, time.Duration(r.WindowSec)*time.Second)
 	if err != nil {
 		return err
 	}

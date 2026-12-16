@@ -160,6 +160,26 @@ type Security struct {
 	// Rules overrides built-in rule defaults, keyed by rule id. The detector
 	// applies an override when it first seeds a rule.
 	Rules map[string]SecurityRule `json:"rules"`
+	// Ignores are ignore (suppression) rules seeded at startup. A seeded rule
+	// keeps what an operator later changes through the API.
+	Ignores []SecurityIgnore `json:"ignores,omitempty"`
+}
+
+// SecurityIgnore is one configured ignore rule. Its stored id is "cfg_"+Slug.
+type SecurityIgnore struct {
+	Slug           string     `json:"id"`
+	Name           string     `json:"name"`
+	Reason         string     `json:"reason,omitempty"`
+	Enabled        bool       `json:"enabled"`
+	RuleID         string     `json:"rule_id,omitempty"`
+	IncidentSource string     `json:"incident_source,omitempty"`
+	TargetCIDRs    []string   `json:"target_cidrs,omitempty"`
+	HostPrefixes   []string   `json:"host_prefixes,omitempty"`
+	DestCIDRs      []string   `json:"dest_cidrs,omitempty"`
+	DestPorts      []int      `json:"dest_ports,omitempty"`
+	Domains        []string   `json:"domains,omitempty"`
+	PathPrefixes   []string   `json:"path_prefixes,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 }
 
 // SecurityRule overrides one built-in rule's settings. A zero field keeps the
@@ -262,6 +282,21 @@ type rawConfig struct {
 			TTL        string `yaml:"ttl"`
 			Action     string `yaml:"action"`
 		} `yaml:"rules"`
+		Ignores []struct {
+			ID             string   `yaml:"id"`
+			Name           string   `yaml:"name"`
+			Reason         string   `yaml:"reason"`
+			Enabled        *bool    `yaml:"enabled"`
+			RuleID         string   `yaml:"rule_id"`
+			IncidentSource string   `yaml:"incident_source"`
+			TargetCIDRs    []string `yaml:"target_cidrs"`
+			HostPrefixes   []string `yaml:"host_prefixes"`
+			DestCIDRs      []string `yaml:"dest_cidrs"`
+			DestPorts      []int    `yaml:"dest_ports"`
+			Domains        []string `yaml:"domains"`
+			PathPrefixes   []string `yaml:"path_prefixes"`
+			ExpiresAt      string   `yaml:"expires_at"`
+		} `yaml:"ignores"`
 	} `yaml:"security"`
 }
 
@@ -503,9 +538,34 @@ func parseSecurity(raw *rawConfig, c *Config) error {
 		}
 		sec.Rules[id] = o
 	}
+	seen := map[string]bool{}
+	for i, ir := range r.Ignores {
+		field := fmt.Sprintf("security.ignores[%d]", i)
+		if !ignoreSlug.MatchString(ir.ID) || len(ir.ID) > 64 {
+			return fmt.Errorf("config: %s.id must be a lowercase slug of letters, digits, - and _", field)
+		}
+		if seen[ir.ID] {
+			return fmt.Errorf("config: %s.id %q is used twice", field, ir.ID)
+		}
+		seen[ir.ID] = true
+		ig := SecurityIgnore{Slug: ir.ID, Name: ir.Name, Reason: ir.Reason, Enabled: ir.Enabled == nil || *ir.Enabled,
+			RuleID: ir.RuleID, IncidentSource: ir.IncidentSource, TargetCIDRs: ir.TargetCIDRs, HostPrefixes: ir.HostPrefixes,
+			DestCIDRs: ir.DestCIDRs, DestPorts: ir.DestPorts, Domains: ir.Domains, PathPrefixes: ir.PathPrefixes}
+		if v := strings.TrimSpace(ir.ExpiresAt); v != "" {
+			t, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				return fmt.Errorf("config: %s.expires_at must be an RFC3339 time", field)
+			}
+			t = t.UTC()
+			ig.ExpiresAt = &t
+		}
+		sec.Ignores = append(sec.Ignores, ig)
+	}
 	c.Security = sec
 	return nil
 }
+
+var ignoreSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
 func parsePrefix(s string) (netip.Prefix, error) {
 	if strings.Contains(s, "/") {
