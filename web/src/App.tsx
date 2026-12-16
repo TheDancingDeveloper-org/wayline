@@ -7,12 +7,13 @@ import {
   type SidebarNavGroup,
   type UiLinkComponent,
 } from "@braedonsaunders/appkit-ui";
-import { Activity, Globe, LayoutDashboard, Network, Plug, Server, Shield } from "lucide-react";
+import { Activity, Globe, LayoutDashboard, Network, Plug, ScrollText, Server, Shield } from "lucide-react";
 import { Link, Route, Routes, useLocation } from "react-router-dom";
 import { isMock } from "./api";
 import { Domains } from "./pages/Domains";
 import { Flows } from "./pages/Flows";
 import { Hosts } from "./pages/Hosts";
+import { Logs } from "./pages/Logs";
 import { Overview } from "./pages/Overview";
 import { Plugins } from "./pages/Plugins";
 import { Security } from "./pages/Security";
@@ -35,7 +36,13 @@ export const NAV: SidebarNavGroup[] = [
     ],
   },
   { label: "Estate", items: [{ href: "/hosts", label: "Hosts & Devices", icon: <Server size={16} /> }] },
-  { label: "System", items: [{ href: "/plugins", label: "Plugins & Agents", icon: <Plug size={16} /> }] },
+  {
+    label: "System",
+    items: [
+      { href: "/logs", label: "Live Logs", icon: <ScrollText size={16} /> },
+      { href: "/plugins", label: "Plugins & Agents", icon: <Plug size={16} /> },
+    ],
+  },
 ];
 
 // react-router's Link takes `to`; appkit hands us `href`.
@@ -64,6 +71,7 @@ export function App() {
             <Route path="/security" element={<Security />} />
             <Route path="/flows" element={<Flows />} />
             <Route path="/hosts" element={<Hosts />} />
+            <Route path="/logs" element={<Logs />} />
             <Route path="/plugins" element={<Plugins />} />
             <Route path="*" element={<Overview />} />
           </Routes>
