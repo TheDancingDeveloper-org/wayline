@@ -47,7 +47,7 @@ export const newIgnoreDraft = emptyDraft;
 
 export function draftFromRule(r: SecurityIgnoreRule): IgnoreDraft {
   return {
-    id: r.id, hadExpiry: !!r.expires_at, name: r.name, reason: r.reason, enabled: r.enabled, rule_id: r.rule_id ?? "", incident_source: r.incident_source ?? "",
+    id: r.id, hadExpiry: !!r.expires_at, name: r.name, reason: r.reason ?? "", enabled: r.enabled, rule_id: r.rule_id ?? "", incident_source: r.incident_source ?? "",
     target_cidrs: [...r.target_cidrs], host_prefixes: [...r.host_prefixes], dest_cidrs: [...r.dest_cidrs], dest_ports: [...r.dest_ports],
     domains: [...r.domains], path_prefixes: [...r.path_prefixes], expires_at: r.expires_at ?? "", apply_existing: false,
   };
@@ -176,7 +176,7 @@ export function buildIgnoreRequest(f: FormState): { req?: CreateIgnoreRuleReques
   return {
     errors,
     req: {
-      name, reason: f.reason.trim(), enabled: f.enabled, rule_id, incident_source, target_cidrs, host_prefixes, dest_cidrs,
+      name, reason: (f.reason ?? "").trim(), enabled: f.enabled, rule_id, incident_source, target_cidrs, host_prefixes, dest_cidrs,
       dest_ports, domains, path_prefixes, expires_at, apply_existing: f.apply_existing,
     },
   };
