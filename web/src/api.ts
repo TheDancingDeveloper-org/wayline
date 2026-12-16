@@ -20,6 +20,8 @@ import type {
   FlowsResponse,
   HostSummary,
   HttpEvent,
+  LogEntry,
+  LogLevel,
   MapResponse,
   OverviewSummary,
   PluginsResponse,
@@ -127,6 +129,11 @@ export const api = {
     }),
   http: (range: RangeKey, host?: string) =>
     get<{ events: HttpEvent[] }>("http", { since: rangeParam(range), host, limit: 200 }),
+  logs: (o: { limit?: number; level?: LogLevel; q?: string; exclude_ingest?: boolean } = {}) =>
+    get<{ logs: LogEntry[] }>("logs", { limit: o.limit ?? 500, level: o.level, q: o.q, exclude_ingest: o.exclude_ingest }),
+  /** SSE endpoint for the live server log. EventSource cannot send an Authorization header. */
+  logsStreamUrl: (o: { tail?: number; level?: LogLevel; q?: string; exclude_ingest?: boolean } = {}): string =>
+    `/api/v1/logs/stream${qs({ tail: o.tail, level: o.level, q: o.q, exclude_ingest: o.exclude_ingest })}`,
   hosts: () => get<{ hosts: HostSummary[] }>("hosts"),
   plugins: () => get<PluginsResponse>("plugins"),
   anomalies: () => get<{ anomalies: Anomaly[] }>("anomalies", { limit: 100 }),
