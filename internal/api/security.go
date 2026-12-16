@@ -622,7 +622,14 @@ func (s *Server) secApplyIgnore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	dry := r.URL.Query().Get("dry_run") == "true"
+	dry := false
+	if v := r.URL.Query().Get("dry_run"); v != "" {
+		var err error
+		if dry, err = strconv.ParseBool(v); err != nil {
+			writeError(w, http.StatusBadRequest, "dry_run must be a boolean")
+			return
+		}
+	}
 	res, err := s.sec.ApplyIgnoreRule(r.Context(), id, dry)
 	if err != nil {
 		s.secFail(w, r, err)
